@@ -13,7 +13,7 @@ const bridge = new Bridge(cfg, userscriptPath);
 await bridge.start();
 
 const server = new McpServer(
-  { name: "userscript-mcp", version: "0.1.0" },
+  { name: "userscript-mcp", version: __PKG_VERSION__ },
   {
     instructions:
       "Controls pages in the user's real, logged-in browser through a userscript. " +

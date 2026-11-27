@@ -67,6 +67,7 @@ async function main(): Promise<void> {
     title: document.title,
     focused: document.hasFocus(),
     visible: document.visibilityState === "visible",
+    build: __USERSCRIPT_BUILD__,
   });
 
   // Commands run one at a time, in arrival order.

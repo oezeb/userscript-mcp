@@ -6,14 +6,19 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Set USERSCRIPT_MCP_PORT to run alongside a server already using the default port.
+const BASE = `http://127.0.0.1:${process.env.USERSCRIPT_MCP_PORT ?? 17345}`;
+const HOME = join(tmpdir(), "userscript-mcp-smoke");
 
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: ["dist/server.js"],
   // Stable home so the token survives between runs and an already-open playground tab reconnects.
-  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_ALLOW_EVAL: "1", USERSCRIPT_MCP_HOME: join(tmpdir(), "userscript-mcp-smoke") },
+  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_ALLOW_EVAL: "1", USERSCRIPT_MCP_HOME: HOME },
   stderr: "inherit",
 });
 const client = new Client({ name: "smoke", version: "0" });
@@ -41,7 +46,7 @@ function expect(cond, msg) {
   } else console.log(`  ok: ${msg}`);
 }
 
-console.log("Waiting for a tab: open http://127.0.0.1:17345/playground");
+console.log(`Waiting for a tab: open ${BASE}/playground`);
 for (let i = 0; ; i++) {
   const t = await call("list_tabs", {}, { show: false });
   if (!t.startsWith("No tabs")) break;
@@ -50,6 +55,7 @@ for (let i = 0; ; i++) {
 }
 const tabs = await call("list_tabs");
 const tabId = tabs.match(/\* (\S+)/)[1];
+expect(!tabs.includes("[outdated") && /serving userscript build \d+\.\d+\.\d+\+[0-9a-f]{7}/.test(tabs), "tab runs the served build");
 
 const snap = await call("snapshot");
 expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");
@@ -104,7 +110,7 @@ out = await call("evaluate", { code: "document.querySelectorAll('li').length" })
 
 await call("click", { ref: "zz1" }, { expectError: true });
 
-out = await call("navigate", { url: "http://127.0.0.1:17345/playground?page=2" });
+out = await call("navigate", { url: `${BASE}/playground?page=2` });
 expect(out.includes('heading "Playground page 2"'), "navigate returns new snapshot");
 await call("click", { ref: email }, { expectError: true }); // stale ref from previous load
 const tabs2 = await call("list_tabs");
@@ -116,6 +122,16 @@ expect(out.includes('heading "Playground page 1"'), "go_back");
 const snap3 = await call("snapshot", { interactiveOnly: true });
 out = await call("click", { ref: refOf(snap3, /link "Page 2"/) });
 expect(out.includes("navigated"), "click that navigates resolves as navigation");
+
+// A tab reporting an old build must be flagged (simulated through the bridge API).
+const { token } = JSON.parse(readFileSync(join(HOME, "config.json"), "utf8"));
+await fetch(`${BASE}/api/hello`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-userscript-mcp-token": token },
+  body: JSON.stringify({ tabId: "tstale", loadId: "x", url: `${BASE}/playground`, title: "stale", focused: false, visible: false, build: "0.1.0+0000000" }),
+});
+out = await call("list_tabs");
+expect(out.includes("tstale") && out.includes("[outdated userscript 0.1.0+0000000]") && out.includes("reinstall"), "stale build is flagged");
 
 console.log(`\n${failures ? `${failures} FAILURE(S)` : "ALL PASSED"}`);
 await client.close();

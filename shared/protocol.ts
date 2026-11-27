@@ -20,6 +20,8 @@ export interface TabInfo {
   title: string;
   focused: boolean;
   visible: boolean;
+  /** Userscript build id ("0.2.0+1a2b3c4"); missing on scripts older than 0.2.0. */
+  build?: string;
 }
 
 export interface Command {

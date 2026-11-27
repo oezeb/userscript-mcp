@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { Bridge, CommandResult } from "./bridge.js";
+import type { Bridge, CommandResult, TabState } from "./bridge.js";
 import type { Config } from "./config.js";
 
 const tabId = z
@@ -24,11 +24,13 @@ function formatResult(r: CommandResult): string {
   return r.text;
 }
 
-function wrapPage(tabId: string, text: string): string {
-  return `<page tab="${tabId}">\n${text}\n</page>`;
-}
-
 export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): void {
+  /** Page output is wrapped as untrusted; server notes (e.g. outdated script) stay outside. */
+  const wrapPage = (tab: TabState, text: string): string => {
+    const note = bridge.outdatedNote(tab);
+    return `${note ? note + "\n" : ""}<page tab="${tab.tabId}">\n${text}\n</page>`;
+  };
+
   const run = async (fn: () => Promise<string>): Promise<CallToolResult> => {
     try {
       return textResult(await fn());
@@ -57,7 +59,7 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
           const tab = bridge.resolveTab(requested);
           const timeout = opts.timeoutMs?.(args as z.infer<z.ZodObject<S>>) ?? 30_000;
           const result = await bridge.send(tab.tabId, name, rest, timeout);
-          return wrapPage(tab.tabId, formatResult(result));
+          return wrapPage(tab, formatResult(result));
         })) as never,
     );
   };
@@ -79,13 +81,18 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
         if (!tabs.length) {
           return `No tabs connected. Install the userscript from ${bridge.installUrl} (Tampermonkey/Violentmonkey) and open or reload a page.`;
         }
-        return tabs
-          .map(
-            (t, i) =>
-              `${i === 0 ? "* " : "  "}${t.tabId}  ${JSON.stringify(t.title)}  ${t.url}` +
-              (t.focused ? "  [focused]" : t.visible ? "  [visible]" : ""),
-          )
-          .join("\n");
+        const lines = tabs.map(
+          (t, i) =>
+            `${i === 0 ? "* " : "  "}${t.tabId}  ${JSON.stringify(t.title)}  ${t.url}` +
+            (t.focused ? "  [focused]" : t.visible ? "  [visible]" : "") +
+            (bridge.outdatedNote(t) ? `  [outdated userscript ${t.build ?? "<0.2.0"}]` : ""),
+        );
+        const expected = bridge.expectedBuild();
+        lines.push(`\nServer v${__PKG_VERSION__}, serving userscript build ${expected ?? "(not built)"}.`);
+        if (tabs.some((t) => bridge.outdatedNote(t))) {
+          lines.push(`Outdated tabs: reinstall the userscript from ${bridge.installUrl} and reload them.`);
+        }
+        return lines.join("\n");
       }),
   );
 
@@ -112,7 +119,7 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
             note = "(No full page load was observed; the page may have navigated in place.)\n";
           }
           const snap = await bridge.send(tab.tabId, "snapshot", { maxLength: 12_000 }, 30_000);
-          return wrapPage(tab.tabId, note + formatResult(snap));
+          return wrapPage(tab, note + formatResult(snap));
         })) as never,
     );
 

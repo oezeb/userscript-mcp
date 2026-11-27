@@ -1,5 +1,7 @@
 // Page instrumentation installed at document-start: console, errors, fetch/XHR, dialogs.
 
+import { formatArgs, formatValueSafe } from "./format.js";
+
 const W = unsafeWindow;
 
 export interface ConsoleEntry {
@@ -48,21 +50,11 @@ function expose(target: object, name: string, fn: Function): void {
   }
 }
 
-function fmt(v: unknown): string {
-  if (typeof v === "string") return v;
-  if (v instanceof Error) return `${v.name}: ${v.message}`;
-  try {
-    return JSON.stringify(v) ?? String(v);
-  } catch {
-    return String(v);
-  }
-}
-
 function hookConsole(): void {
   for (const level of ["log", "info", "warn", "error", "debug"] as const) {
     const orig = W.console[level];
     expose(W.console, level, function (this: unknown, ...args: unknown[]) {
-      push(consoleLog, { level, text: args.map(fmt).join(" ").slice(0, 2000), ts: Date.now() });
+      push(consoleLog, { level, text: formatArgs(args), ts: Date.now() });
       return orig.apply(this, args);
     });
   }
@@ -70,7 +62,7 @@ function hookConsole(): void {
     push(consoleLog, { level: "error", text: `Uncaught ${e.message} (${e.filename}:${e.lineno})`, ts: Date.now() }),
   );
   W.addEventListener("unhandledrejection", (e) =>
-    push(consoleLog, { level: "error", text: `Unhandled rejection: ${fmt(e.reason)}`, ts: Date.now() }),
+    push(consoleLog, { level: "error", text: `Unhandled rejection: ${formatValueSafe(e.reason)}`, ts: Date.now() }),
   );
 }
 

@@ -86,7 +86,15 @@ npm run build
 npm run smoke   # then open http://127.0.0.1:17345/playground in any browser
 ```
 
-The smoke test starts the server in dev mode and drives the playground page through every tool over a real MCP client. The playground shims the `GM_*` APIs, so no userscript manager is needed.
+The smoke test starts the server in dev mode and drives the playground page through every tool over a real MCP client. The playground shims the `GM_*` APIs, so no userscript manager is needed. Set `USERSCRIPT_MCP_PORT` to run it next to a server already on the default port.
+
+### Versioning
+
+- `package.json` `version` is the single version for both the server and the userscript (`@version`). Bump it for every change that users should reinstall for.
+- Every build also stamps the userscript with a content-hash build id, such as `0.2.0+e533622`. Tabs report their build id to the server.
+- If a tab's build doesn't match the script the server serves, `list_tabs` and every tool result warn that the tab is outdated, with the reinstall URL. A forgotten version bump still shows up.
+- `list_tabs` shows the server version and the build it serves.
+- After rebuilding, restart the server (`npm start` or your MCP client), then reinstall the userscript and reload your tabs.
 
 ```
 server/src/      MCP server: tools.ts (tool definitions), bridge.ts (HTTP long-poll bridge), config.ts

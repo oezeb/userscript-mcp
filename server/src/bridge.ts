@@ -60,6 +60,32 @@ export class Bridge extends EventEmitter {
     return `http://127.0.0.1:${this.cfg.port}/userscript-mcp.user.js`;
   }
 
+  private buildCache?: { mtimeMs: number; build?: string };
+
+  /** Build id of the userscript this server serves (re-read when dist/ is rebuilt). */
+  expectedBuild(): string | undefined {
+    try {
+      const { mtimeMs } = fs.statSync(this.userscriptPath);
+      if (this.buildCache?.mtimeMs !== mtimeMs) {
+        const src = fs.readFileSync(this.userscriptPath, "utf8");
+        this.buildCache = { mtimeMs, build: src.match(/"(\d+\.\d+\.\d+\+[0-9a-f]{7})"/)?.[1] };
+      }
+      return this.buildCache.build;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A warning when the tab runs a different userscript build than the server serves. */
+  outdatedNote(tab: TabState): string | null {
+    const expected = this.expectedBuild();
+    if (!expected || tab.build === expected) return null;
+    return (
+      `Warning: tab ${tab.tabId} runs userscript build ${tab.build ?? "older than 0.2.0"}, but the server serves ${expected}. ` +
+      `Reinstall the userscript from ${this.installUrl} and reload the tab.`
+    );
+  }
+
   start(): Promise<void> {
     return new Promise((resolve) => {
       const server = http.createServer((req, res) => {
