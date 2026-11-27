@@ -1,0 +1,122 @@
+// End-to-end smoke test. Spawns the MCP server in dev mode, waits for a browser tab
+// to connect, then drives the /playground page through the MCP tools.
+//
+//   npm run build && npm run smoke
+//   then open http://127.0.0.1:17345/playground in any browser (no userscript manager needed).
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const transport = new StdioClientTransport({
+  command: process.execPath,
+  args: ["dist/server.js"],
+  // Stable home so the token survives between runs and an already-open playground tab reconnects.
+  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_ALLOW_EVAL: "1", USERSCRIPT_MCP_HOME: join(tmpdir(), "userscript-mcp-smoke") },
+  stderr: "inherit",
+});
+const client = new Client({ name: "smoke", version: "0" });
+await client.connect(transport);
+
+let failures = 0;
+async function call(name, args = {}, { expectError = false, show = true } = {}) {
+  const res = await client.callTool({ name, arguments: args });
+  const text = res.content.map((c) => c.text).join("\n");
+  const bad = !!res.isError !== expectError;
+  if (bad) failures++;
+  if (show || bad) console.log(`\n=== ${name} ${JSON.stringify(args)}${bad ? "  <-- UNEXPECTED" : ""}\n${text}`);
+  return text;
+}
+function refOf(text, pattern) {
+  const line = text.split("\n").find((l) => pattern.test(l));
+  const m = line?.match(/\[ref=(\w+)\]/);
+  if (!m) throw new Error(`no ref for ${pattern} in:\n${text}`);
+  return m[1];
+}
+function expect(cond, msg) {
+  if (!cond) {
+    failures++;
+    console.log(`  FAIL: ${msg}`);
+  } else console.log(`  ok: ${msg}`);
+}
+
+console.log("Waiting for a tab: open http://127.0.0.1:17345/playground");
+for (let i = 0; ; i++) {
+  const t = await call("list_tabs", {}, { show: false });
+  if (!t.startsWith("No tabs")) break;
+  if (i > 120) throw new Error("no tab connected");
+  await new Promise((r) => setTimeout(r, 500));
+}
+const tabs = await call("list_tabs");
+const tabId = tabs.match(/\* (\S+)/)[1];
+
+const snap = await call("snapshot");
+expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");
+expect(snap.includes('button "Shadow button"'), "snapshot walks shadow DOM");
+expect(/clickable "Clickable card/.test(snap), "cursor:pointer div is clickable");
+
+const found = await call("find", { role: "textbox" });
+const email = refOf(found, /textbox "Email"/);
+const password = refOf(found, /textbox "Password"/);
+const notes = refOf(found, /textbox "Notes"/);
+const plan = refOf(snap, /combobox "Plan"/);
+const terms = refOf(snap, /checkbox "I accept the terms"/);
+
+let out = await call("fill_form", { fields: [{ ref: email, value: "a@b.co" }, { ref: password, value: "hunter2" }, { ref: terms, value: "true" }] });
+expect(out.includes('value="a@b.co"') && out.includes("checked"), "fill_form diff shows values");
+expect(!out.includes("hunter2"), "password is masked");
+out = await call("select_option", { ref: plan, values: ["Pro"] });
+await call("select_option", { ref: plan, values: ["Enterprise"] }, { expectError: true });
+
+out = await call("click", { ref: refOf(snap, /button "Sign up"/) });
+expect(out.includes("Submitted: a@b.co / pro / terms=true"), "form submitted with values");
+
+out = await call("click", { ref: refOf(snap, /button "Add item"/) });
+expect(out.includes("+ - listitem") || out.includes("Item 2"), "diff shows new item");
+
+out = await call("click", { ref: refOf(snap, /button "Delete all"/) });
+expect(out.includes("Dialog (confirm)"), "confirm dialog reported");
+
+out = await call("click", { ref: refOf(snap, /button "Fetch echo"/) });
+expect(out.includes("Echo: hello"), "fetch result visible after settle");
+
+await call("click", { ref: refOf(snap, /button "Show later"/) });
+out = await call("wait_for", { text: "Loaded late!", timeoutMs: 5000 });
+expect(out.includes("Condition met"), "wait_for text");
+await call("wait_for", { text: "never appears", timeoutMs: 500 }, { expectError: true });
+
+out = await call("click", { ref: refOf(snap, /clickable "Clickable card/) });
+expect(out.includes("Card clicked"), "clickable div works");
+out = await call("click", { ref: refOf(snap, /button "Shadow button"/) });
+expect(out.includes("shadow clicked"), "shadow DOM click");
+
+out = await call("type", { ref: notes, text: "hello world" });
+expect(out.includes('value="hello world"'), "type into contenteditable");
+out = await call("press_key", { ref: email, key: "Control+a" });
+out = await call("press_key", { key: "Backspace" });
+
+out = await call("console_logs");
+expect(out.includes("added item") && out.includes("deleted"), "console captured");
+out = await call("network_log", { filter: "echo" });
+expect(out.includes("/playground/echo?q=hello → 200"), "network captured");
+out = await call("evaluate", { code: "document.querySelectorAll('li').length" });
+
+await call("click", { ref: "zz1" }, { expectError: true });
+
+out = await call("navigate", { url: "http://127.0.0.1:17345/playground?page=2" });
+expect(out.includes('heading "Playground page 2"'), "navigate returns new snapshot");
+await call("click", { ref: email }, { expectError: true }); // stale ref from previous load
+const tabs2 = await call("list_tabs");
+expect(tabs2.includes(tabId), "tab id survives navigation");
+
+out = await call("go_back");
+expect(out.includes('heading "Playground page 1"'), "go_back");
+
+const snap3 = await call("snapshot", { interactiveOnly: true });
+out = await call("click", { ref: refOf(snap3, /link "Page 2"/) });
+expect(out.includes("navigated"), "click that navigates resolves as navigation");
+
+console.log(`\n${failures ? `${failures} FAILURE(S)` : "ALL PASSED"}`);
+await client.close();
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,337 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import {
+  POLL_HOLD_MS,
+  PORT_PLACEHOLDER,
+  TOKEN_HEADER,
+  TOKEN_PLACEHOLDER,
+  type Command,
+  type PollResponse,
+  type ResultMessage,
+  type TabInfo,
+  type ToolOutput,
+} from "../../shared/protocol.js";
+import { hostAllowed, type Config } from "./config.js";
+import { playgroundHtml } from "./playground.js";
+
+/** A tab counts as connected if it polled within this window. */
+const ALIVE_MS = 15_000;
+const MAX_BODY = 5 * 1024 * 1024;
+
+export interface TabState extends TabInfo {
+  lastSeen: number;
+  lastFocusedAt: number;
+  queue: Command[];
+  waiter?: { res: http.ServerResponse; timer: NodeJS.Timeout };
+}
+
+/** What a forwarded command resolves to: the userscript's output, or a navigation notice. */
+export type CommandResult = ToolOutput | { navigated: true; url: string; title: string };
+
+interface Pending {
+  tabId: string;
+  /** Page load the command was delivered to; undefined while still queued. */
+  loadId?: string;
+  tool: string;
+  resolve: (v: CommandResult) => void;
+  reject: (e: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+const log = (...args: unknown[]) => console.error("[userscript-mcp]", ...args);
+
+export class Bridge extends EventEmitter {
+  readonly tabs = new Map<string, TabState>();
+  private pending = new Map<string, Pending>();
+  private server?: http.Server;
+  /** Set when the HTTP server failed to start (e.g. port in use). */
+  startError?: string;
+
+  constructor(
+    private cfg: Config,
+    private userscriptPath: string,
+  ) {
+    super();
+  }
+
+  get installUrl(): string {
+    return `http://127.0.0.1:${this.cfg.port}/userscript-mcp.user.js`;
+  }
+
+  start(): Promise<void> {
+    return new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        this.handle(req, res).catch((err: unknown) => {
+          log("request error", err);
+          if (!res.headersSent) send(res, 500, { error: String(err) });
+        });
+      });
+      server.on("error", (err: NodeJS.ErrnoException) => {
+        this.startError =
+          err.code === "EADDRINUSE"
+            ? `Port ${this.cfg.port} is already in use (another userscript-mcp instance?). Set USERSCRIPT_MCP_PORT to use another port.`
+            : `Bridge failed to start: ${err.message}`;
+        log(this.startError);
+        resolve();
+      });
+      server.listen(this.cfg.port, "127.0.0.1", () => {
+        log(`bridge listening on http://127.0.0.1:${this.cfg.port}`);
+        log(`install the userscript from ${this.installUrl}`);
+        resolve();
+      });
+      this.server = server;
+    });
+  }
+
+  stop(): void {
+    this.server?.close();
+  }
+
+  // ---------------------------------------------------------------- HTTP
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // DNS-rebinding guard: only accept requests addressed to the loopback host.
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (host !== `127.0.0.1:${this.cfg.port}` && host !== `localhost:${this.cfg.port}`) {
+      return send(res, 403, { error: "bad host" });
+    }
+    const url = new URL(req.url ?? "/", `http://${host}`);
+
+    if (req.method === "GET") {
+      if (url.pathname === "/userscript-mcp.user.js") return this.serveUserscript(res);
+      if (this.cfg.dev && url.pathname === "/playground") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        return void res.end(playgroundHtml(url.searchParams.get("page") ?? "1"));
+      }
+      if (this.cfg.dev && url.pathname === "/playground/echo") {
+        return send(res, 200, { echo: url.searchParams.get("q"), at: Date.now() });
+      }
+      return send(res, 404, { error: "not found" });
+    }
+
+    if (req.method !== "POST" || !url.pathname.startsWith("/api/")) {
+      return send(res, 404, { error: "not found" });
+    }
+    if (!this.checkToken(req.headers[TOKEN_HEADER])) return send(res, 401, { error: "bad token" });
+
+    const body = await readJson(req);
+    switch (url.pathname) {
+      case "/api/poll":
+        return this.onPoll(body as TabInfo, req, res);
+      case "/api/hello": {
+        const info = body as TabInfo;
+        if (!hostAllowed(this.cfg, info.url)) return send(res, 403, { error: "host not allowed" });
+        this.upsertTab(info);
+        return send(res, 200, {});
+      }
+      case "/api/result":
+        this.onResult(body as ResultMessage);
+        return send(res, 200, {});
+      default:
+        return send(res, 404, { error: "not found" });
+    }
+  }
+
+  private serveUserscript(res: http.ServerResponse): void {
+    if (!fs.existsSync(this.userscriptPath)) {
+      return send(res, 500, { error: "userscript not built; run `npm run build`" });
+    }
+    const src = fs
+      .readFileSync(this.userscriptPath, "utf8")
+      .replaceAll(TOKEN_PLACEHOLDER, this.cfg.token)
+      .replaceAll(PORT_PLACEHOLDER, String(this.cfg.port));
+    res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+    res.end(src);
+  }
+
+  private checkToken(header: string | string[] | undefined): boolean {
+    if (typeof header !== "string") return false;
+    const a = Buffer.from(header);
+    const b = Buffer.from(this.cfg.token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  private onPoll(info: TabInfo, req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (!hostAllowed(this.cfg, info.url)) return send(res, 403, { error: "host not allowed" });
+    const tab = this.upsertTab(info);
+
+    // Replace any poll still held for this tab.
+    if (tab.waiter) this.answerWaiter(tab, { commands: [] });
+
+    if (tab.queue.length) return send(res, 200, this.drain(tab));
+
+    const timer = setTimeout(() => {
+      if (tab.waiter?.res === res) this.answerWaiter(tab, this.drain(tab));
+    }, POLL_HOLD_MS);
+    tab.waiter = { res, timer };
+    req.on("close", () => {
+      if (tab.waiter?.res === res) {
+        clearTimeout(timer);
+        tab.waiter = undefined;
+        tab.lastSeen = Date.now();
+      }
+    });
+  }
+
+  private onResult(msg: ResultMessage): void {
+    const p = this.pending.get(msg.id);
+    if (!p) return; // timed out or already resolved by a navigation
+    this.pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.ok) p.resolve(msg.result ?? { text: "" });
+    else p.reject(new Error(msg.error ?? "command failed"));
+  }
+
+  private upsertTab(info: TabInfo): TabState {
+    const now = Date.now();
+    let tab = this.tabs.get(info.tabId);
+    if (!tab) {
+      tab = { ...info, lastSeen: now, lastFocusedAt: 0, queue: [] };
+      this.tabs.set(info.tabId, tab);
+    } else if (tab.loadId !== info.loadId) {
+      // New page load in this tab. An old page that is somehow still polling
+      // (duplicated tab) gets told to pick a new id.
+      if (tab.waiter) this.answerWaiter(tab, { commands: [], superseded: true });
+      const oldLoad = tab.loadId;
+      Object.assign(tab, info);
+      this.resolveNavigated(tab, oldLoad);
+    } else {
+      Object.assign(tab, info);
+    }
+    tab.lastSeen = now;
+    if (info.focused) tab.lastFocusedAt = now;
+    this.emit("tab", tab);
+    return tab;
+  }
+
+  /** Commands in flight on a page that navigated away will never answer; treat the navigation as their result. */
+  private resolveNavigated(tab: TabState, oldLoadId: string): void {
+    for (const [id, p] of this.pending) {
+      if (p.tabId === tab.tabId && p.loadId === oldLoadId) {
+        this.pending.delete(id);
+        clearTimeout(p.timer);
+        p.resolve({ navigated: true, url: tab.url, title: tab.title });
+      }
+    }
+  }
+
+  private drain(tab: TabState): PollResponse {
+    const commands = tab.queue.splice(0);
+    for (const c of commands) {
+      const p = this.pending.get(c.id);
+      if (p) p.loadId = tab.loadId; // delivered to this page load
+    }
+    return { commands };
+  }
+
+  private answerWaiter(tab: TabState, body: PollResponse): void {
+    const w = tab.waiter;
+    if (!w) return;
+    tab.waiter = undefined;
+    clearTimeout(w.timer);
+    send(w.res, 200, body);
+  }
+
+  // ---------------------------------------------------------------- API for tools
+
+  isAlive(tab: TabState): boolean {
+    return !!tab.waiter || Date.now() - tab.lastSeen < ALIVE_MS;
+  }
+
+  liveTabs(): TabState[] {
+    return [...this.tabs.values()]
+      .filter((t) => this.isAlive(t))
+      .sort(
+        (a, b) =>
+          b.lastFocusedAt - a.lastFocusedAt || Number(b.visible) - Number(a.visible) || b.lastSeen - a.lastSeen,
+      );
+  }
+
+  resolveTab(tabId?: string): TabState {
+    if (this.startError) throw new Error(this.startError);
+    if (tabId) {
+      const tab = this.tabs.get(tabId);
+      if (!tab || !this.isAlive(tab)) {
+        throw new Error(`Tab ${tabId} is not connected. Call list_tabs to see connected tabs.`);
+      }
+      return tab;
+    }
+    const [tab] = this.liveTabs();
+    if (!tab) {
+      throw new Error(
+        `No browser tabs are connected. Open a page in a browser with the userscript installed ` +
+          `(install it from ${this.installUrl} using Tampermonkey or Violentmonkey).`,
+      );
+    }
+    return tab;
+  }
+
+  send(tabId: string, tool: string, args: Record<string, unknown>, timeoutMs = 30_000): Promise<CommandResult> {
+    const tab = this.resolveTab(tabId);
+    const id = randomUUID();
+    return new Promise<CommandResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const idx = tab.queue.findIndex((c) => c.id === id);
+        if (idx >= 0) tab.queue.splice(idx, 1);
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for tab ${tabId} to finish ${tool}.`));
+      }, timeoutMs);
+      this.pending.set(id, { tabId, tool, resolve, reject, timer });
+      tab.queue.push({ id, tool, args });
+      if (tab.waiter) this.answerWaiter(tab, this.drain(tab));
+    });
+  }
+
+  /** Resolves once `tabId` reports a page load other than `prevLoadId`. */
+  waitForLoad(tabId: string, prevLoadId: string, timeoutMs: number): Promise<TabState> {
+    const current = this.tabs.get(tabId);
+    if (current && current.loadId !== prevLoadId) return Promise.resolve(current);
+    return new Promise((resolve, reject) => {
+      const onTab = (tab: TabState) => {
+        if (tab.tabId === tabId && tab.loadId !== prevLoadId) {
+          cleanup();
+          resolve(tab);
+        }
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Tab ${tabId} did not finish loading within ${timeoutMs}ms.`));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.off("tab", onTab);
+      };
+      this.on("tab", onTab);
+    });
+  }
+}
+
+function send(res: http.ServerResponse, status: number, body: unknown): void {
+  if (res.writableEnded) return;
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error("body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
+}

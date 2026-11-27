@@ -1,0 +1,24 @@
+{
+  "name": "userscript-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that inspects and controls web pages in your real browser through a userscript.",
+  "type": "module",
+  "bin": {
+    "userscript-mcp": "dist/server.js"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.server.json && tsc -p tsconfig.userscript.json",
+    "start": "node dist/server.js",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  }
+}

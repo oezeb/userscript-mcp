@@ -1,0 +1,69 @@
+// Test page served at /playground when USERSCRIPT_MCP_DEV=1.
+// It shims the GM_* APIs and loads the userscript directly, so the whole stack can be
+// exercised without a userscript manager (e.g. from Playwright).
+
+const GM_SHIM = `
+(() => {
+  const realFetch = window.fetch.bind(window); // captured before the userscript hooks fetch
+  window.unsafeWindow = window;
+  window.GM_getValue = (k, d) => { const v = localStorage.getItem("gm_" + k); return v == null ? d : JSON.parse(v); };
+  window.GM_setValue = (k, v) => localStorage.setItem("gm_" + k, JSON.stringify(v));
+  window.GM_registerMenuCommand = () => {};
+  window.GM_xmlhttpRequest = (d) => {
+    const ctrl = new AbortController();
+    const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); }, d.timeout) : null;
+    realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
+      .then(async (r) => { clearTimeout(t); d.onload && d.onload({ status: r.status, responseText: await r.text() }); })
+      .catch((e) => { if (e.name !== "AbortError") d.onerror && d.onerror(e); });
+    return { abort: () => ctrl.abort() };
+  };
+})();
+`;
+
+export function playgroundHtml(page: string): string {
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Playground page ${page}</title>
+<script>${GM_SHIM}</script>
+<script src="/userscript-mcp.user.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; }
+  .card { border: 1px solid #ccc; padding: .5rem; margin: .5rem 0; cursor: pointer; }
+  .hidden { display: none; }
+</style>
+</head><body>
+<h1>Playground page ${page}</h1>
+<nav><a href="/playground?page=1">Page 1</a> | <a href="/playground?page=2">Page 2</a></nav>
+
+<form id="signup" onsubmit="event.preventDefault(); document.getElementById('status').textContent = 'Submitted: ' + new FormData(this).get('email') + ' / ' + new FormData(this).get('plan') + ' / terms=' + !!new FormData(this).get('terms');">
+  <label>Email <input name="email" type="email" placeholder="you@example.com"></label><br>
+  <label>Password <input name="password" type="password"></label><br>
+  <label for="plan">Plan</label>
+  <select id="plan" name="plan"><option value="free">Free</option><option value="pro">Pro</option></select><br>
+  <label><input type="checkbox" name="terms"> I accept the terms</label><br>
+  <textarea name="bio" aria-label="Bio"></textarea><br>
+  <button type="submit">Sign up</button>
+</form>
+<p id="status" role="status"></p>
+
+<button id="add" onclick="const li = document.createElement('li'); li.textContent = 'Item ' + (document.querySelectorAll('#items li').length + 1); document.getElementById('items').append(li); console.log('added item');">Add item</button>
+<button onclick="if (confirm('Really delete everything?')) { document.getElementById('items').innerHTML=''; console.warn('deleted'); }">Delete all</button>
+<button onclick="fetch('/playground/echo?q=hello').then(r => r.json()).then(j => { document.getElementById('status').textContent = 'Echo: ' + j.echo; })">Fetch echo</button>
+<button onclick="setTimeout(() => document.getElementById('late').classList.remove('hidden'), 1500)">Show later</button>
+<ul id="items"><li>Item 1</li></ul>
+<p id="late" class="hidden">Loaded late!</p>
+
+<div class="card" onclick="this.textContent = 'Card clicked'">Clickable card (div with cursor:pointer)</div>
+<div contenteditable="true" aria-label="Notes" style="border:1px dashed #999;min-height:2em"></div>
+
+<fancy-widget></fancy-widget>
+<script>
+customElements.define("fancy-widget", class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = '<button>Shadow button</button><span></span>';
+    root.querySelector("button").onclick = () => root.querySelector("span").textContent = " shadow clicked";
+  }
+});
+</script>
+</body></html>`;
+}
