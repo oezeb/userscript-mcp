@@ -138,7 +138,19 @@ expect(out.includes("no text: the content is drawn on 1 canvas element"), "get_t
   const spng = Buffer.from(small.content.find((c) => c.type === "image")?.data ?? "", "base64");
   expect(spng.length > 24 && spng.readUInt32BE(16) === 60 && spng.readUInt32BE(20) === 20, "capture_canvas scales to maxWidth");
 }
-out = await call("get_text", { ref: refOf(frameSnap, /iframe/) });
+{
+  const s = await call("snapshot", { interactiveOnly: true }, { show: false });
+  const long = refOf(s, /iframe "Long frame"/);
+  out = await call("scroll", { ref: long, direction: "down" });
+  expect(/Scrolled down inside <iframe>; position [1-9]\d* of [1-9]\d*px/.test(out), "scroll inside a same-origin iframe");
+  out = await call("scroll", { ref: long, direction: "down", pages: 10 });
+  out = await call("scroll", { ref: long, direction: "down" });
+  expect(out.includes("Nothing moved") && out.includes("already at the bottom"), "scroll reports the end of a frame");
+  const wheelRef = refOf(await call("find", { query: "Wheel target" }, { show: false }), /Wheel target/);
+  out = await call("scroll", { ref: wheelRef, direction: "down" });
+  expect(out.includes("the page handled it itself") && out.includes("wheel down"), "wheel-handling widgets get a wheel event");
+}
+out = await call("get_text", { ref: refOf(frameSnap, /iframe "Inner frame"/) });
 expect(out.includes("frame clicked"), "get_text reads an iframe's content");
 
 out = await call("type", { ref: notes, text: "hello world" });

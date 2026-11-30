@@ -67,6 +67,8 @@ export function playgroundHtml(page: string): string {
 <div style="cursor:pointer" onclick="void 0"><a href="/playground?page=2">Wrapped link</a></div>
 <p>中文测试</p>
 <div id="drawn"><canvas id="chart" width="120" height="40"></canvas></div>
+<iframe title="Long frame" style="height:120px" srcdoc="<p style='height:600px'>Top of long frame</p><p>Bottom of long frame</p>"></iframe>
+<div id="wheel-only" style="height:60px;overflow:hidden" onwheel="event.preventDefault(); this.textContent = 'wheel ' + (event.deltaY > 0 ? 'down' : 'up')">Wheel target</div>
 <script>
 { const ctx = document.getElementById("chart").getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 120, 40); ctx.fillStyle = "#000"; ctx.font = "16px sans-serif"; ctx.fillText("Drawn", 10, 26); }
 </script>

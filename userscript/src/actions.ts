@@ -417,16 +417,20 @@ export function typeText(args: { ref?: unknown; text?: string; submit?: boolean 
 
 // ------------------------------------------------------------------ scrolling
 
-function mainScroller(): Element {
-  const doc = document.scrollingElement ?? document.documentElement;
-  if (doc.scrollHeight > doc.clientHeight + 10) return doc;
-  // App-shell layouts often scroll an inner container instead of the document.
-  let best: Element = doc;
+function isScrollable(el: Element): boolean {
+  if (el.scrollHeight <= el.clientHeight + 10) return false;
+  const d = el.ownerDocument;
+  if (el === (d.scrollingElement ?? d.documentElement)) return true;
+  const oy = winOf(el).getComputedStyle(el).overflowY;
+  return oy === "auto" || oy === "scroll";
+}
+
+/** The largest scrollable element in `root` (app shells often scroll an inner container). */
+function largestScrollable(root: Document | Element): Element | null {
+  let best: Element | null = null;
   let bestArea = 0;
-  for (const el of document.querySelectorAll("body *")) {
-    if (el.scrollHeight <= el.clientHeight + 10) continue;
-    const oy = getComputedStyle(el).overflowY;
-    if (oy !== "auto" && oy !== "scroll") continue;
+  for (const el of root.querySelectorAll("*")) {
+    if (!isScrollable(el)) continue;
     const area = el.clientWidth * el.clientHeight;
     if (area > bestArea) {
       best = el;
@@ -436,19 +440,74 @@ function mainScroller(): Element {
   return best;
 }
 
+/** What scrolling a document means: the document itself, else its main inner scroller. */
+function mainScroller(d: Document = document): Element {
+  const docEl = d.scrollingElement ?? d.documentElement;
+  if (isScrollable(docEl)) return docEl;
+  return largestScrollable(d) ?? docEl;
+}
+
+/** What scrolling inside `el` means: a frame's document, the element, a scrollable child, or an ancestor. */
+function scrollerWithin(el: Element): Element | null {
+  if (/^i?frame$/i.test(el.tagName)) {
+    const fd = frameDoc(el);
+    if (!fd) throw new Error(`${describe(el)} is cross-origin; its content can't be scrolled from here.`);
+    return mainScroller(fd);
+  }
+  if (isScrollable(el)) return el;
+  const inner = largestScrollable(el);
+  if (inner) return inner;
+  for (let a = el.parentElement; a; a = a.parentElement) if (isScrollable(a)) return a;
+  return null;
+}
+
+/** Like a real mouse wheel: the event goes to the element under the pointer first. */
+function sendWheel(target: Element, deltaY: number): boolean {
+  let el = target;
+  let r = target.getBoundingClientRect();
+  if (/^i?frame$/i.test(target.tagName)) {
+    const fd = frameDoc(target);
+    const w = fd?.defaultView;
+    if (fd && w) {
+      el = fd.elementFromPoint(w.innerWidth / 2, w.innerHeight / 2) ?? fd.body ?? fd.documentElement;
+      r = el.getBoundingClientRect();
+    }
+  }
+  const WheelCtor = (winOf(el) as unknown as typeof globalThis).WheelEvent;
+  const ev = new WheelCtor("wheel", {
+    bubbles: true, cancelable: true, composed: true, deltaMode: 0, deltaY,
+    clientX: r.left + r.width / 2, clientY: r.top + Math.min(r.height / 2, 200),
+  });
+  el.dispatchEvent(ev);
+  return ev.defaultPrevented;
+}
+
 export function scroll(args: { ref?: unknown; direction?: "up" | "down"; pages?: number }): Promise<string> {
-  if (args.ref) {
+  const sign = args.direction === "up" ? -1 : 1;
+  const pages = args.pages ?? 1;
+  if (args.ref && !args.direction) {
     const el = resolveRef(args.ref);
     return withDiff(() => {
       el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior });
       return `Scrolled ${describe(el)} into view.`;
     });
   }
-  const scroller = mainScroller();
+  const target = args.ref ? resolveRef(args.ref) : null;
+  const scroller = target ? scrollerWithin(target) : mainScroller();
   return withDiff(() => {
-    const dy = (args.direction === "up" ? -1 : 1) * (args.pages ?? 1) * scroller.clientHeight * 0.85;
+    const where = target ? ` inside ${describe(target)}` : "";
+    const dy = sign * pages * (scroller?.clientHeight || (target ? winOf(target).innerHeight : innerHeight)) * 0.85;
+    // Canvas viewers and virtual lists often scroll themselves on wheel and cancel the default.
+    if (target && sendWheel(target, dy)) {
+      return `Sent a wheel event${where}; the page handled it itself (it cancelled the default scroll).`;
+    }
+    if (!scroller) return `Nothing scrollable${where}; a wheel event was sent but the page didn't handle it.`;
+    const before = scroller.scrollTop;
     scroller.scrollBy({ top: dy, behavior: "instant" as ScrollBehavior });
-    const max = scroller.scrollHeight - scroller.clientHeight;
-    return `Scrolled ${args.direction ?? "down"}; position ${Math.round(scroller.scrollTop)} of ${Math.round(max)}px.`;
+    const max = Math.round(scroller.scrollHeight - scroller.clientHeight);
+    if (scroller.scrollTop === before && target) {
+      return `Nothing moved${where}: already at the ${sign > 0 ? "bottom" : "top"} (${Math.round(before)} of ${max}px).`;
+    }
+    return `Scrolled ${args.direction ?? "down"}${where}; position ${Math.round(scroller.scrollTop)} of ${max}px.`;
   });
 }

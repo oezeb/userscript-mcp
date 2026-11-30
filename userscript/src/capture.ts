@@ -42,7 +42,7 @@ export function captureCanvas(args: { ref?: unknown; maxWidth?: number; maxHeigh
   const src = pickCanvas(resolveRef(args.ref));
   const w = getW(src);
   const h = getH(src);
-  if (!w || !h) throw new Error(`${describe(src)} is empty (${w}x${h}).`);
+  if (!w || !h) throw new Error(`${describe(src)} has no pixels yet (${w}x${h}); the page may still be drawing it. Wait and retry.`);
   const scale = Math.min(1, (args.maxWidth ?? 1600) / w, (args.maxHeight ?? 4000) / h);
 
   let target = src;

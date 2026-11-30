@@ -222,7 +222,8 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
 
   forward(
     "scroll",
-    "Scroll an element into view, or scroll the page/main scroll container by pages." + actionNote,
+    "Scroll the page (or its main scroll container) by pages; with `ref` and `direction`, scroll inside that " +
+      "element or same-origin iframe instead; with `ref` alone, scroll the element into view." + actionNote,
     {
       ref: ref.optional(),
       direction: z.enum(["up", "down"]).optional(),
