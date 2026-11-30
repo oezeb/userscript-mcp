@@ -85,7 +85,7 @@ async function main(): Promise<void> {
     }
   };
 
-  startTransport({
+  const transport = startTransport({
     info,
     execute,
     onSuperseded: () => {
@@ -95,12 +95,17 @@ async function main(): Promise<void> {
 
   onBeforeNavigate((url) => GM_setValue(PENDING_NAV_KEY, { tabId, url, ts: Date.now() }));
 
-  // Reported with every poll, so the bridge can default to the tab the user used last.
-  const markFocus = () => {
+  // Focus and visibility ride on every poll, so the bridge can default to the tab the user used
+  // last. A held poll would carry them only when it ends (up to 25s), so report changes at once.
+  let reportTimer: ReturnType<typeof setTimeout> | undefined;
+  const onFocusChange = () => {
     if (document.hasFocus()) focusedAt = Date.now();
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(() => transport.refresh(), 150); // switching tabs fires several events
   };
-  window.addEventListener("focus", markFocus);
-  document.addEventListener("visibilitychange", markFocus);
+  window.addEventListener("focus", onFocusChange);
+  window.addEventListener("blur", onFocusChange);
+  document.addEventListener("visibilitychange", onFocusChange);
 
   GM_registerMenuCommand("Set MCP bridge token", () => {
     const token = window.prompt("userscript-mcp token (from ~/.userscript-mcp/config.json):", "");

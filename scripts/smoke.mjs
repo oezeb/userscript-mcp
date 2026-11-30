@@ -72,6 +72,19 @@ for (const id of [tabId, otherTab, tabId]) {
   expect(Date.now() - t0 < 2000, `two trivial commands on ${id} answered quickly with two tabs open (${Date.now() - t0}ms)`);
 }
 
+// A focus change cuts the poll short. When that poll is still waiting in the manager's queue
+// (here: the shim's lock is taken for 1.5s, as another tab's held poll would), the shim fires no
+// callback for the abort; the tab must not stall. The result of this very call rides on that poll.
+{
+  const t0 = Date.now();
+  await call("evaluate", {
+    code:
+      `navigator.locks.request("gm-xhr", () => new Promise((r) => setTimeout(r, 1500))); ` +
+      `setTimeout(() => window.dispatchEvent(new Event("blur")), 500); "ok"`,
+  }, { show: false });
+  expect(Date.now() - t0 < 4000, `a focus change while the poll is queued doesn't stall the tab (${Date.now() - t0}ms)`);
+}
+
 const snap = await call("snapshot");
 expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");
 expect(snap.includes('button "Shadow button"'), "snapshot walks shadow DOM");
@@ -181,8 +194,58 @@ const snap3 = await call("snapshot", { interactiveOnly: true });
 out = await call("click", { ref: refOf(snap3, /link "Page 2"/) });
 expect(out.includes("navigated"), "click that navigates resolves as navigation");
 
-// A tab reporting an old build must be flagged (simulated through the bridge API).
+// Fake tabs below talk to the bridge API directly.
 const { token } = JSON.parse(readFileSync(join(HOME, "config.json"), "utf8"));
+
+// A command whose response was lost (the tab cut its poll short) is re-sent with the next poll.
+{
+  const poll = (results) =>
+    fetch(`${BASE}/api/poll`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-userscript-mcp-token": token },
+      body: JSON.stringify({ tabId: "tfake", loadId: "f1", url: `${BASE}/fake`, title: "fake", focused: false, visible: false, results }),
+    }).then((r) => r.json());
+  const held = poll([]); // registers the tab; held until a command arrives
+  await new Promise((r) => setTimeout(r, 200));
+  const pendingCall = call("console_logs", { tabId: "tfake" }, { show: false });
+  const first = await held; // delivered here, then "lost": never run
+  const again = await poll([]); // no result for it, so the bridge sends it again
+  const id = first.commands[0]?.id;
+  expect(!!id && again.commands[0]?.id === id, "a command whose response was lost is re-sent");
+  poll([{ id, ok: true, result: { text: "fake ran" } }]).catch(() => {}); // held afterwards; not awaited
+  expect((await pendingCall).includes("fake ran"), "the re-sent command's result reaches the caller");
+}
+
+// A tab that cuts its poll short (to report focus) must not wait behind other tabs' held polls.
+{
+  const poll = (tabId, signal) =>
+    fetch(`${BASE}/api/poll`, {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", "x-userscript-mcp-token": token },
+      body: JSON.stringify({ tabId, loadId: `${tabId}-1`, url: `${BASE}/fake`, title: tabId, focused: false, visible: false, results: [] }),
+    }).then((r) => r.json());
+  const ctrl = new AbortController();
+  const a = poll("tfocus", ctrl.signal).catch(() => "aborted");
+  const b = poll("tother");
+  await new Promise((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  ctrl.abort();
+  const released = await Promise.race([b, new Promise((r) => setTimeout(() => r("still held"), 2000))]);
+  await a;
+  expect(released?.retryAfterMs > 0 && Date.now() - t0 < 1000, `cancelling a poll releases other tabs' held polls (${Date.now() - t0}ms)`);
+  // A poll that was already queued ahead of the cancelling tab's next one isn't held either...
+  const queued = await Promise.race([poll("tother"), new Promise((r) => setTimeout(() => r("held"), 1000))]);
+  expect(queued?.retryAfterMs > 0, "polls arriving right after a cancel step aside");
+  // ...until the cancelling tab's poll gets through; then holding resumes.
+  const back = poll("tfocus").catch(() => {});
+  await new Promise((r) => setTimeout(r, 100));
+  const held = await Promise.race([poll("tother").then(() => "answered"), new Promise((r) => setTimeout(() => r("held"), 1000))]);
+  expect(held === "held", "holding resumes once the cancelling tab has polled");
+  void back;
+}
+
+// A tab reporting an old build must be flagged.
 await fetch(`${BASE}/api/hello`, {
   method: "POST",
   headers: { "content-type": "application/json", "x-userscript-mcp-token": token },

@@ -15,14 +15,21 @@ const GM_SHIM = `
   const serial = (fn) => navigator.locks.request("gm-xhr", fn);
   window.GM_xmlhttpRequest = (d) => {
     const ctrl = new AbortController();
+    let timedOut = false;
+    let finished = false;
+    let started = false;
+    const finish = (cb, arg) => { if (!finished) { finished = true; cb && cb(arg); } };
     serial(() => new Promise((done) => {
-      const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); done(); }, d.timeout) : null;
+      started = true;
+      if (ctrl.signal.aborted) return done(); // aborted while waiting its turn
+      const t = d.timeout ? setTimeout(() => { timedOut = true; ctrl.abort(); }, d.timeout) : null;
       realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
         // Decode as Latin-1 like some managers do, so non-ASCII replies must be escaped by the bridge.
-        .then(async (r) => { clearTimeout(t); const text = new TextDecoder("latin1").decode(await r.arrayBuffer()); done(); d.onload && d.onload({ status: r.status, responseText: text }); })
-        .catch((e) => { clearTimeout(t); done(); if (e.name !== "AbortError") d.onerror && d.onerror(e); });
+        .then(async (r) => { const text = new TextDecoder("latin1").decode(await r.arrayBuffer()); clearTimeout(t); done(); finish(d.onload, { status: r.status, responseText: text }); })
+        .catch((e) => { clearTimeout(t); done(); if (e.name !== "AbortError") finish(d.onerror, e); else if (timedOut) finish(d.ontimeout); });
     }));
-    return { abort: () => ctrl.abort() };
+    // Worst case for the caller: aborting a request still waiting its turn fires no callback at all.
+    return { abort: () => { if (!ctrl.signal.aborted) { ctrl.abort(); if (started) finish(d.onabort); else finished = true; } } };
   };
 })();
 `;

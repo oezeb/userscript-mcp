@@ -34,9 +34,12 @@ class HttpError extends Error {
   }
 }
 
-function post<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
+class AbortedError extends Error {}
+
+/** Sends a request; `onStart` receives a function that aborts it. */
+function post<T>(path: string, body: unknown, timeoutMs: number, onStart?: (abort: () => void) => void): Promise<T> {
   return new Promise((resolve, reject) => {
-    GM_xmlhttpRequest({
+    const req = GM_xmlhttpRequest({
       method: "POST",
       url: `http://127.0.0.1:${getPort()}${path}`,
       headers: { "content-type": "application/json", [TOKEN_HEADER]: getToken() },
@@ -53,11 +56,18 @@ function post<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
       },
       onerror: () => reject(new HttpError(0, "bridge unreachable")),
       ontimeout: () => reject(new HttpError(0, "timeout")),
+      onabort: () => reject(new AbortedError("aborted")),
+    });
+    // Settle on abort ourselves: a request still waiting in the manager's queue may never get
+    // an onabort (or any) callback, which would stall the loop. If a response arrives anyway, the
+    // bridge re-sends any commands it carried (see Bridge.redeliverLost).
+    onStart?.(() => {
+      req.abort();
+      reject(new AbortedError("aborted"));
     });
   });
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface TransportOptions {
   info: () => TabInfo;
@@ -67,7 +77,28 @@ export interface TransportOptions {
   onSuperseded: () => void;
 }
 
-export function startTransport(opts: TransportOptions): void {
+export interface Transport {
+  /**
+   * Re-sends this tab's info now (e.g. focus changed) by cutting short a held poll or a back-off
+   * wait. Does nothing while commands run; their results carry fresh info anyway.
+   */
+  refresh(): void;
+}
+
+export function startTransport(opts: TransportOptions): Transport {
+  let interrupt: (() => void) | null = null;
+  /** A sleep that refresh() can cut short. */
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        interrupt = null;
+        resolve();
+      }
+      interrupt = done;
+    });
+
   void (async () => {
     let results: ResultMessage[] = [];
     let backoff = 1000;
@@ -76,15 +107,22 @@ export function startTransport(opts: TransportOptions): void {
       try {
         const body: PollRequest = { ...opts.info(), results };
         // Generous timeout: the request may first wait in the manager's queue behind other tabs' polls.
-        const res = await post<PollResponse>("/api/poll", body, 2 * POLL_HOLD_MS + 10_000);
+        const res = await post<PollResponse>("/api/poll", body, 2 * POLL_HOLD_MS + 10_000, (abort) => {
+          interrupt = abort;
+        });
+        interrupt = null;
         results = []; // delivered
         backoff = 1000;
         warned = false;
         if (res.superseded) opts.onSuperseded();
         for (const cmd of res.commands) results.push(await opts.execute(cmd));
         // The bridge asks idle tabs to step aside while another tab is working.
-        if (!res.commands.length && res.retryAfterMs) await sleep(Math.min(res.retryAfterMs, 5000));
+        if (!res.commands.length && res.retryAfterMs) await wait(Math.min(res.retryAfterMs, 5000));
       } catch (e) {
+        interrupt = null;
+        // Aborted by refresh(): poll again at once. Results that rode on the aborted poll are
+        // resent; the bridge ignores ones it already has.
+        if (e instanceof AbortedError) continue;
         // Unsent results are kept and retried with the next poll.
         const status = e instanceof HttpError ? e.status : 0;
         if ((status === 401 || status === 403) && !warned) {
@@ -94,9 +132,11 @@ export function startTransport(opts: TransportOptions): void {
               `Use the userscript menu to set the token, or reinstall the script from the bridge.`,
           );
         }
-        await sleep(status === 401 || status === 403 ? 30_000 : backoff);
+        await wait(status === 401 || status === 403 ? 30_000 : backoff);
         backoff = Math.min(backoff * 2, 30_000);
       }
     }
   })();
+
+  return { refresh: () => interrupt?.() };
 }

@@ -14,6 +14,7 @@ interface GMXhrDetails {
   onload?: (r: GMXhrResponse) => void;
   onerror?: (e: unknown) => void;
   ontimeout?: () => void;
+  onabort?: () => void;
 }
 
 declare function GM_xmlhttpRequest(details: GMXhrDetails): { abort(): void };

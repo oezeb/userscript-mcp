@@ -23,6 +23,8 @@ const ALIVE_MS = POLL_HOLD_MS + 15_000;
 const STEP_ASIDE_MS = 300;
 /** Shortest hold when many tabs share the manager's request queue. */
 const MIN_HOLD_MS = 2_000;
+/** After a tab cuts its poll short, how long other tabs' polls step aside for its next one. */
+const MAKE_WAY_MS = 1_500;
 const MAX_BODY = 5 * 1024 * 1024;
 
 export interface TabState extends TabInfo {
@@ -40,6 +42,8 @@ interface Pending {
   /** Page load the command was delivered to; undefined while still queued. */
   loadId?: string;
   tool: string;
+  /** Kept so it can be re-sent if the response that delivered it was lost. */
+  command: Command;
   resolve: (v: CommandResult) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
@@ -159,7 +163,7 @@ export class Bridge extends EventEmitter {
       case "/api/poll": {
         const { results, ...info } = body as PollRequest;
         for (const r of results ?? []) this.onResult(r);
-        return this.onPoll(info, res);
+        return this.onPoll(info, res, Array.isArray(results));
       }
       case "/api/hello": {
         const info = body as TabInfo;
@@ -194,10 +198,12 @@ export class Bridge extends EventEmitter {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  private onPoll(info: TabInfo, res: http.ServerResponse): void {
+  private onPoll(info: TabInfo, res: http.ServerResponse, carriesResults = false): void {
     if (!hostAllowed(this.cfg, info.url)) return send(res, 403, { error: "host not allowed" });
     const tab = this.upsertTab(info);
     debug(`poll ← ${tab.tabId}/${tab.loadId} queued=${tab.queue.length} replacing=${!!tab.waiter}`);
+    if (carriesResults) this.redeliverLost(tab);
+    if (this.makeWayFor?.tabId === tab.tabId) this.makeWayFor = undefined; // it got through
 
     // Replace any poll still held for this tab.
     if (tab.waiter) this.answerWaiter(tab, { commands: [] });
@@ -206,8 +212,8 @@ export class Bridge extends EventEmitter {
     // Tampermonkey runs the script's requests one at a time across all tabs. While any tab has
     // work in flight, holding this poll would park that tab's next request (its result, or a
     // new page's first poll) behind it, so answer at once and have this tab back off briefly.
-    if (this.busy()) {
-      debug(`poll → ${tab.tabId} step aside (busy)`);
+    if (this.busy() || this.makingWay()) {
+      debug(`poll → ${tab.tabId} step aside (${this.busy() ? "busy" : `making way for ${this.makeWayFor?.tabId}`})`);
       return send(res, 200, { commands: [], retryAfterMs: STEP_ASIDE_MS });
     }
 
@@ -223,8 +229,28 @@ export class Bridge extends EventEmitter {
         clearTimeout(timer);
         tab.waiter = undefined;
         tab.lastSeen = Date.now();
+        // Usually the tab cut its poll short to report a focus change, and its next poll is now
+        // queued in the manager behind other tabs' polls: release the held ones, and don't hold
+        // those already queued ahead of it either, until it arrives (or MAKE_WAY_MS passes).
+        this.makeWayFor = { tabId: tab.tabId, until: Date.now() + MAKE_WAY_MS };
+        this.releaseOthers(tab);
       }
     });
+  }
+
+  /**
+   * The userscript runs every command it receives before polling again, and sends the results
+   * with that poll (already applied by now). A command delivered to this page load that is still
+   * pending therefore never arrived: the response carrying it was lost, e.g. because the tab cut
+   * the poll short to report a focus change. Queue it again.
+   */
+  private redeliverLost(tab: TabState): void {
+    const lost = [...this.pending.values()].filter((p) => p.tabId === tab.tabId && p.loadId === tab.loadId);
+    for (const p of lost) {
+      debug(`redeliver ${p.tool} ${short(p.command.id)} → ${tab.tabId}/${tab.loadId}`);
+      p.loadId = undefined;
+    }
+    tab.queue.unshift(...lost.map((p) => p.command));
   }
 
   private onResult(msg: ResultMessage): void {
@@ -290,6 +316,13 @@ export class Bridge extends EventEmitter {
     return this.pending.size > 0 || this.loadWaits > 0;
   }
   private loadWaits = 0;
+
+  /** A tab whose next poll is on its way through the manager's queue (see onPoll's "close"). */
+  private makeWayFor?: { tabId: string; until: number };
+  private makingWay(): boolean {
+    if (this.makeWayFor && Date.now() > this.makeWayFor.until) this.makeWayFor = undefined;
+    return !!this.makeWayFor;
+  }
 
   /** Releases every held poll except `except`'s, so the manager's shared queue moves on. */
   private releaseOthers(except?: TabState): void {
@@ -374,7 +407,7 @@ export class Bridge extends EventEmitter {
           ),
         );
       }, timeoutMs);
-      this.pending.set(id, { tabId, tool, resolve, reject, timer, sentAt: Date.now() });
+      this.pending.set(id, { tabId, tool, command: { id, tool, args }, resolve, reject, timer, sentAt: Date.now() });
       tab.queue.push({ id, tool, args });
       if (tab.waiter) this.answerWaiter(tab, this.drain(tab));
       // The target's poll may be queued in the manager behind another tab's held poll.
