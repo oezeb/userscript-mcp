@@ -23,7 +23,7 @@ const INTERACTIVE_ROLES = new Set([
 /** Roles whose children are summarized by the element's own name instead of being walked. */
 const LEAF_ROLES = new Set([
   "link", "button", "heading", "textbox", "searchbox", "checkbox", "radio", "img", "option", "slider",
-  "spinbutton", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "clickable", "combobox",
+  "spinbutton", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "clickable", "combobox", "canvas",
 ]);
 
 const NAME_FROM_CONTENT = new Set([
@@ -86,6 +86,7 @@ export function roleOf(el: Element): string | null {
     case "li": return "listitem";
     case "iframe": return "iframe";
     case "video": return "video";
+    case "canvas": return "canvas";
     case "audio": return "audio";
   }
   if ((el as HTMLElement).isContentEditable && el.hasAttribute("contenteditable")) return "textbox";
@@ -156,6 +157,12 @@ function attrsOf(el: Element, role: string): string[] {
   if (role === "checkbox" || role === "radio" || role === "switch") {
     const checked = "checked" in h && el.tagName === "INPUT" ? h.checked : el.getAttribute("aria-checked") === "true";
     if (checked) a.push("checked");
+  }
+  if (role === "canvas") {
+    // Drawn pixels (charts, maps, anti-scraping renderers): say so instead of leaving a silent gap.
+    if (el.id) a.push(`id=${clean(el.id, 40)}`);
+    const c = el as HTMLCanvasElement;
+    a.push(`${c.width}x${c.height}`, "drawn, no text");
   }
   if (role === "link") {
     const href = el.getAttribute("href") ?? "";
@@ -287,7 +294,7 @@ export function walk(root: Element, opts: WalkOptions = {}): { entries: Entry[];
       name: nameOf(elNode, role),
       attrs: attrsOf(elNode, role),
       el: elNode,
-      interactive: INTERACTIVE_ROLES.has(role) || elNode.tagName === "IFRAME",
+      interactive: INTERACTIVE_ROLES.has(role) || elNode.tagName === "IFRAME" || role === "canvas",
     });
     if (LEAF_ROLES.has(role) || elNode.tagName === "svg") return;
     for (const c of childrenOf(elNode)) visit(c, depth + 1, pointer);

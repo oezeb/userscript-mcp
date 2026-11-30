@@ -59,7 +59,14 @@ function getText(args: Args): string {
     else if (isA(el, "HTMLInputElement")) raw = "•".repeat(Math.min(el.value.length, 8)); // password
     else if (isA(el, "HTMLSelectElement")) raw = [...el.selectedOptions].map((o) => o.text).join(", ");
     else if (/^i?frame$/i.test(el.tagName)) raw = frameDoc(el)?.body?.innerText ?? "(cross-origin or empty frame)";
+    else if (el.tagName === "CANVAS") raw = "";
     else raw = el.innerText ?? el.textContent ?? "";
+    if (!raw.trim()) {
+      // Say why there is nothing, rather than returning an empty string.
+      const root = /^i?frame$/i.test(el.tagName) ? frameDoc(el) : el;
+      const canvases = el.tagName === "CANVAS" ? 1 : (root?.querySelectorAll("canvas").length ?? 0);
+      if (canvases) raw = `(no text: the content is drawn on ${canvases} canvas element${canvases > 1 ? "s" : ""}, which can't be read as text)`;
+    }
   }
   let text = raw.replace(/\n{3,}/g, "\n\n").trim();
   if (text.length > max) text = text.slice(0, max) + `\n[truncated at ${max} of ${text.length} chars]`;

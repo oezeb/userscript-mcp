@@ -124,6 +124,9 @@ expect(out.includes('value="你好"'), "fill inside iframe with non-ASCII value"
 expect(snap.includes("- text: 正在加载 splittext next line"), "text split across inline elements is merged");
 out = await call("get_text", { ref: refOf(frameSnap, /textbox "Frame field"/) });
 expect(out.includes("你好"), "get_text returns a field's value");
+expect(/canvas \[id=chart\] \[120x40\] \[drawn, no text\]/.test(snap), "snapshot reports canvas elements");
+out = await call("get_text", { ref: refOf(snap, /canvas \[id=chart\]/) });
+expect(out.includes("no text: the content is drawn on 1 canvas element"), "get_text explains canvas content");
 out = await call("get_text", { ref: refOf(frameSnap, /iframe/) });
 expect(out.includes("frame clicked"), "get_text reads an iframe's content");
 
