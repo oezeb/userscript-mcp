@@ -2,7 +2,7 @@
 
 import { click, fill, fillForm, hover, pressKey, scroll, selectOption, typeText } from "./actions.js";
 import { consoleLog, dialogLog, dialogPolicy, networkLog } from "./hooks.js";
-import { allText, queryAll } from "./dom.js";
+import { allText, frameDoc, isA, queryAll } from "./dom.js";
 import { describe, refFor, resolveRef } from "./refs.js";
 import { formatEntry, header, snapshotText, walk } from "./snapshot.js";
 
@@ -50,9 +50,18 @@ function find(args: Args): string {
 }
 
 function getText(args: Args): string {
-  const el = (args.ref ? resolveRef(args.ref) : document.body) as HTMLElement;
   const max = args.maxLength ?? 8000;
-  let text = (el.innerText ?? el.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
+  let raw: string;
+  if (!args.ref) raw = allText();
+  else {
+    const el = resolveRef(args.ref) as HTMLElement;
+    if (isA(el, "HTMLTextAreaElement") || (isA(el, "HTMLInputElement") && el.type !== "password")) raw = el.value;
+    else if (isA(el, "HTMLInputElement")) raw = "•".repeat(Math.min(el.value.length, 8)); // password
+    else if (isA(el, "HTMLSelectElement")) raw = [...el.selectedOptions].map((o) => o.text).join(", ");
+    else if (/^i?frame$/i.test(el.tagName)) raw = frameDoc(el)?.body?.innerText ?? "(cross-origin or empty frame)";
+    else raw = el.innerText ?? el.textContent ?? "";
+  }
+  let text = raw.replace(/\n{3,}/g, "\n\n").trim();
   if (text.length > max) text = text.slice(0, max) + `\n[truncated at ${max} of ${text.length} chars]`;
   return args.ref ? text : `${header()}\n\n${text}`;
 }

@@ -206,6 +206,19 @@ const INTERACTIVE_SELECTOR =
   "a[href], button, input:not([type=hidden]), select, textarea, summary, [contenteditable=''], [contenteditable=true], " +
   "[role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [role=textbox], [role=combobox]";
 
+const INLINE_TAGS = new Set([
+  "SPAN", "A", "B", "I", "U", "S", "EM", "STRONG", "SMALL", "BIG", "FONT", "MARK", "CODE", "KBD", "SAMP", "VAR",
+  "SUB", "SUP", "ABBR", "CITE", "Q", "TIME", "DATA", "BDI", "BDO", "DEL", "INS", "WBR", "BR",
+]);
+const MERGED_TEXT_MAX = 1000;
+
+/** Nearest ancestor that isn't an inline tag (by tag, not style: PDF text layers use absolute spans). */
+function blockOf(el: Element): Element {
+  let b = el;
+  while (INLINE_TAGS.has(b.tagName) && b.parentElement) b = b.parentElement;
+  return b;
+}
+
 export interface WalkOptions {
   /** Stop after this many entries (protects against huge pages). */
   maxEntries?: number;
@@ -215,6 +228,8 @@ export function walk(root: Element, opts: WalkOptions = {}): { entries: Entry[];
   const max = opts.maxEntries ?? 5000;
   const entries: Entry[] = [];
   let truncated = false;
+  /** The last text entry, for merging fragments that share a block. */
+  let lastText: { entry: Entry; block: Element; space: boolean } | null = null;
 
   const visit = (node: Node, depth: number, parentPointer: boolean) => {
     if (entries.length >= max) {
@@ -226,13 +241,25 @@ export function walk(root: Element, opts: WalkOptions = {}): { entries: Entry[];
       // Label text is already the associated control's name.
       const label = node.parentElement?.closest("label");
       if (label?.control && label.control !== node.parentElement) return;
+      const raw = node.textContent ?? "";
+      if (!text && lastText && /\s/.test(raw)) lastText.space = true; // whitespace between inline elements
       if (text && node.parentElement) {
-        entries.push({ depth, role: "text", name: text, attrs: [], el: node.parentElement, interactive: false });
+        const block = blockOf(node.parentElement);
+        const prev = entries[entries.length - 1];
+        // Text split across inline elements (per-character spans, PDF text layers) reads as one line.
+        if (prev && prev === lastText?.entry && lastText.block === block && prev.depth === depth && prev.name.length < MERGED_TEXT_MAX) {
+          const sep = lastText.space || /^\s/.test(raw) ? " " : "";
+          prev.name = (prev.name + sep + text).slice(0, MERGED_TEXT_MAX);
+        } else {
+          entries.push({ depth, role: "text", name: text, attrs: [], el: node.parentElement, interactive: false });
+        }
+        lastText = { entry: entries[entries.length - 1], block, space: /\s$/.test(raw) };
       }
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const elNode = node as Element;
+    if (elNode.tagName === "BR" && lastText) lastText.space = true;
     if (SKIP_TAGS.has(elNode.tagName)) return;
 
     const style = winOf(elNode).getComputedStyle(elNode);

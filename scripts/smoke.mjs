@@ -121,6 +121,12 @@ expect(out.includes("frame clicked"), "click inside same-origin iframe");
 out = await call("fill", { ref: refOf(frameSnap, /textbox "Frame field"/), value: "你好" });
 expect(out.includes('value="你好"'), "fill inside iframe with non-ASCII value");
 
+expect(snap.includes("- text: 正在加载 splittext next line"), "text split across inline elements is merged");
+out = await call("get_text", { ref: refOf(frameSnap, /textbox "Frame field"/) });
+expect(out.includes("你好"), "get_text returns a field's value");
+out = await call("get_text", { ref: refOf(frameSnap, /iframe/) });
+expect(out.includes("frame clicked"), "get_text reads an iframe's content");
+
 out = await call("type", { ref: notes, text: "hello world" });
 expect(out.includes('value="hello world"'), "type into contenteditable");
 out = await call("press_key", { ref: email, key: "Control+a" });
