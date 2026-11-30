@@ -1,4 +1,4 @@
-import type { Command, TabInfo } from "../../shared/protocol.js";
+import type { Command, ResultMessage, TabInfo } from "../../shared/protocol.js";
 import { onBeforeNavigate, runHandler } from "./handlers.js";
 import { automation, installHooks } from "./hooks.js";
 import { startTransport } from "./transport.js";
@@ -59,6 +59,7 @@ function saveTabId(id: string): string {
 
 async function main(): Promise<void> {
   let tabId = await resolveTabId();
+  let focusedAt = document.hasFocus() ? Date.now() : 0;
 
   const info = (): TabInfo => ({
     tabId,
@@ -68,28 +69,25 @@ async function main(): Promise<void> {
     focused: document.hasFocus(),
     visible: document.visibilityState === "visible",
     build: __USERSCRIPT_BUILD__,
+    focusedAt,
   });
 
-  // Commands run one at a time, in arrival order.
-  let chain: Promise<void> = Promise.resolve();
-  const execute = async (cmd: Command) => {
+  // Commands run one at a time, in arrival order (the transport awaits each one).
+  const execute = async (cmd: Command): Promise<ResultMessage> => {
     automation.lastCommandAt = Date.now();
     try {
       const text = await runHandler(cmd.tool, cmd.args);
-      await transport.sendResult({ id: cmd.id, ok: true, result: { text } });
+      return { id: cmd.id, ok: true, result: { text } };
     } catch (e) {
-      await transport.sendResult({ id: cmd.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+      return { id: cmd.id, ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {
       automation.lastCommandAt = Date.now();
-      transport.hello(); // URL/title may have changed
     }
   };
 
-  const transport = startTransport({
+  startTransport({
     info,
-    onCommand: (cmd) => {
-      chain = chain.then(() => execute(cmd));
-    },
+    execute,
     onSuperseded: () => {
       tabId = saveTabId(newTabId());
     },
@@ -97,8 +95,12 @@ async function main(): Promise<void> {
 
   onBeforeNavigate((url) => GM_setValue(PENDING_NAV_KEY, { tabId, url, ts: Date.now() }));
 
-  window.addEventListener("focus", () => transport.hello());
-  document.addEventListener("visibilitychange", () => transport.hello());
+  // Reported with every poll, so the bridge can default to the tab the user used last.
+  const markFocus = () => {
+    if (document.hasFocus()) focusedAt = Date.now();
+  };
+  window.addEventListener("focus", markFocus);
+  document.addEventListener("visibilitychange", markFocus);
 
   GM_registerMenuCommand("Set MCP bridge token", () => {
     const token = window.prompt("userscript-mcp token (from ~/.userscript-mcp/config.json):", "");

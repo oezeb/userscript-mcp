@@ -8,6 +8,7 @@ import {
   TOKEN_HEADER,
   TOKEN_PLACEHOLDER,
   type Command,
+  type PollRequest,
   type PollResponse,
   type ResultMessage,
   type TabInfo,
@@ -38,9 +39,16 @@ interface Pending {
   resolve: (v: CommandResult) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
+  sentAt: number;
 }
 
 const log = (...args: unknown[]) => console.error("[userscript-mcp]", ...args);
+/** USERSCRIPT_MCP_DEBUG=1 logs command delivery and results to stderr. */
+const debug =
+  process.env.USERSCRIPT_MCP_DEBUG === "1"
+    ? (...args: unknown[]) => log(new Date().toISOString().slice(11, 23), ...args)
+    : () => {};
+const short = (id: string) => id.slice(0, 8);
 
 export class Bridge extends EventEmitter {
   readonly tabs = new Map<string, TabState>();
@@ -144,8 +152,11 @@ export class Bridge extends EventEmitter {
 
     const body = await readJson(req);
     switch (url.pathname) {
-      case "/api/poll":
-        return this.onPoll(body as TabInfo, req, res);
+      case "/api/poll": {
+        const { results, ...info } = body as PollRequest;
+        for (const r of results ?? []) this.onResult(r);
+        return this.onPoll(info, res);
+      }
       case "/api/hello": {
         const info = body as TabInfo;
         if (!hostAllowed(this.cfg, info.url)) return send(res, 403, { error: "host not allowed" });
@@ -179,9 +190,10 @@ export class Bridge extends EventEmitter {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  private onPoll(info: TabInfo, req: http.IncomingMessage, res: http.ServerResponse): void {
+  private onPoll(info: TabInfo, res: http.ServerResponse): void {
     if (!hostAllowed(this.cfg, info.url)) return send(res, 403, { error: "host not allowed" });
     const tab = this.upsertTab(info);
+    debug(`poll ← ${tab.tabId}/${tab.loadId} queued=${tab.queue.length} replacing=${!!tab.waiter}`);
 
     // Replace any poll still held for this tab.
     if (tab.waiter) this.answerWaiter(tab, { commands: [] });
@@ -192,8 +204,11 @@ export class Bridge extends EventEmitter {
       if (tab.waiter?.res === res) this.answerWaiter(tab, this.drain(tab));
     }, POLL_HOLD_MS);
     tab.waiter = { res, timer };
-    req.on("close", () => {
+    // The response's "close" fires when the client goes away (or after we answer). The request's
+    // "close" is useless here: it fires as soon as the body has been read.
+    res.on("close", () => {
       if (tab.waiter?.res === res) {
+        debug(`poll ✕ ${tab.tabId} client disconnected`);
         clearTimeout(timer);
         tab.waiter = undefined;
         tab.lastSeen = Date.now();
@@ -203,7 +218,11 @@ export class Bridge extends EventEmitter {
 
   private onResult(msg: ResultMessage): void {
     const p = this.pending.get(msg.id);
-    if (!p) return; // timed out or already resolved by a navigation
+    if (!p) {
+      debug(`late result ${short(msg.id)} ok=${msg.ok} (already timed out or navigated)`);
+      return;
+    }
+    debug(`result ${p.tool} ${short(msg.id)} ok=${msg.ok} after ${Date.now() - p.sentAt}ms`);
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
     if (msg.ok) p.resolve(msg.result ?? { text: "" });
@@ -228,6 +247,8 @@ export class Bridge extends EventEmitter {
     }
     tab.lastSeen = now;
     if (info.focused) tab.lastFocusedAt = now;
+    // Polls are up to POLL_HOLD_MS apart; the page's own focus timestamp is fresher.
+    if (info.focusedAt) tab.lastFocusedAt = Math.max(tab.lastFocusedAt, Math.min(info.focusedAt, now));
     this.emit("tab", tab);
     return tab;
   }
@@ -248,6 +269,7 @@ export class Bridge extends EventEmitter {
     for (const c of commands) {
       const p = this.pending.get(c.id);
       if (p) p.loadId = tab.loadId; // delivered to this page load
+      debug(`deliver ${c.tool} ${short(c.id)} → ${tab.tabId}/${tab.loadId}`);
     }
     return { commands };
   }
@@ -257,13 +279,22 @@ export class Bridge extends EventEmitter {
     if (!w) return;
     tab.waiter = undefined;
     clearTimeout(w.timer);
+    debug(`poll → ${tab.tabId} commands=${body.commands.length}${body.superseded ? " superseded" : ""}`);
     send(w.res, 200, body);
   }
 
   // ---------------------------------------------------------------- API for tools
 
   isAlive(tab: TabState): boolean {
-    return !!tab.waiter || Date.now() - tab.lastSeen < ALIVE_MS;
+    return !!tab.waiter || Date.now() - tab.lastSeen < ALIVE_MS || this.isBusy(tab);
+  }
+
+  /** The tab is running commands it received (it has no poll open while it does). */
+  private isBusy(tab: TabState): boolean {
+    for (const p of this.pending.values()) {
+      if (p.tabId === tab.tabId && p.loadId === tab.loadId) return true;
+    }
+    return false;
   }
 
   liveTabs(): TabState[] {
@@ -299,12 +330,21 @@ export class Bridge extends EventEmitter {
     const id = randomUUID();
     return new Promise<CommandResult>((resolve, reject) => {
       const timer = setTimeout(() => {
+        const delivered = this.pending.get(id)?.loadId !== undefined;
         this.pending.delete(id);
         const idx = tab.queue.findIndex((c) => c.id === id);
         if (idx >= 0) tab.queue.splice(idx, 1);
-        reject(new Error(`Timed out after ${timeoutMs}ms waiting for tab ${tabId} to finish ${tool}.`));
+        debug(`timeout ${tool} ${short(id)} delivered=${delivered}`);
+        reject(
+          new Error(
+            `Timed out after ${timeoutMs}ms waiting for tab ${tabId} to finish ${tool}. ` +
+              (delivered
+                ? "The tab received the command but did not answer; an earlier command may still be running there (reloading the tab clears it)."
+                : "The tab never picked the command up; it may have stopped polling."),
+          ),
+        );
       }, timeoutMs);
-      this.pending.set(id, { tabId, tool, resolve, reject, timer });
+      this.pending.set(id, { tabId, tool, resolve, reject, timer, sentAt: Date.now() });
       tab.queue.push({ id, tool, args });
       if (tab.waiter) this.answerWaiter(tab, this.drain(tab));
     });

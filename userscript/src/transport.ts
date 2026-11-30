@@ -1,11 +1,17 @@
 // Long-poll transport to the local bridge via GM_xmlhttpRequest
 // (not subject to the page's CSP, CORS, or Private Network Access rules).
+//
+// Exactly one request is open at a time. Userscript managers (Tampermonkey at least) may send a
+// script's requests one after another, so a second request sent while a poll is held would wait
+// for that poll to end. The loop therefore polls, runs the commands it got, and sends their
+// results in the next poll.
 
 import {
   DEFAULT_PORT,
   POLL_HOLD_MS,
   TOKEN_HEADER,
   type Command,
+  type PollRequest,
   type PollResponse,
   type ResultMessage,
   type TabInfo,
@@ -55,24 +61,28 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface TransportOptions {
   info: () => TabInfo;
-  onCommand: (cmd: Command) => void;
+  /** Runs one command; never throws (errors are reported in the result). */
+  execute: (cmd: Command) => Promise<ResultMessage>;
   /** Called when another page load claimed our tabId. */
   onSuperseded: () => void;
 }
 
-export function startTransport(opts: TransportOptions) {
-  let warned = false;
-
-  const loop = async () => {
+export function startTransport(opts: TransportOptions): void {
+  void (async () => {
+    let results: ResultMessage[] = [];
     let backoff = 1000;
+    let warned = false;
     for (;;) {
       try {
-        const res = await post<PollResponse>("/api/poll", opts.info(), POLL_HOLD_MS + 10_000);
+        const body: PollRequest = { ...opts.info(), results };
+        const res = await post<PollResponse>("/api/poll", body, POLL_HOLD_MS + 10_000);
+        results = []; // delivered
         backoff = 1000;
         warned = false;
         if (res.superseded) opts.onSuperseded();
-        for (const cmd of res.commands) opts.onCommand(cmd);
+        for (const cmd of res.commands) results.push(await opts.execute(cmd));
       } catch (e) {
+        // Unsent results are kept and retried with the next poll.
         const status = e instanceof HttpError ? e.status : 0;
         if ((status === 401 || status === 403) && !warned) {
           warned = true;
@@ -85,22 +95,5 @@ export function startTransport(opts: TransportOptions) {
         backoff = Math.min(backoff * 2, 30_000);
       }
     }
-  };
-  void loop();
-
-  return {
-    async sendResult(msg: ResultMessage): Promise<void> {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          await post("/api/result", msg, 10_000);
-          return;
-        } catch {
-          await sleep(500 * (attempt + 1));
-        }
-      }
-    },
-    hello(): void {
-      post("/api/hello", opts.info(), 5000).catch(() => {});
-    },
-  };
+  })();
 }

@@ -22,6 +22,17 @@ export interface TabInfo {
   visible: boolean;
   /** Userscript build id ("0.2.0+1a2b3c4"); missing on scripts older than 0.2.0. */
   build?: string;
+  /** When the page last had focus (ms epoch, 0 = never); scripts from 0.3.0 on. */
+  focusedAt?: number;
+}
+
+/**
+ * The userscript keeps exactly one request open at a time: userscript managers may send a
+ * script's requests one after another, so a result posted while a poll is held would wait for
+ * the poll to end. Results therefore ride on the next poll.
+ */
+export interface PollRequest extends TabInfo {
+  results?: ResultMessage[];
 }
 
 export interface Command {

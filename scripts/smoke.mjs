@@ -57,6 +57,12 @@ const tabs = await call("list_tabs");
 const tabId = tabs.match(/\* (\S+)/)[1];
 expect(!tabs.includes("[outdated") && /serving userscript build \d+\.\d+\.\d+\+[0-9a-f]{7}/.test(tabs), "tab runs the served build");
 
+// Commands must not wait behind the held poll (the shim runs requests one at a time, like Tampermonkey).
+let t0 = Date.now();
+await call("console_logs", { limit: 1 }, { show: false });
+await call("console_logs", { limit: 1 }, { show: false });
+expect(Date.now() - t0 < 2000, `two trivial commands answered quickly (${Date.now() - t0}ms)`);
+
 const snap = await call("snapshot");
 expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");
 expect(snap.includes('button "Shadow button"'), "snapshot walks shadow DOM");

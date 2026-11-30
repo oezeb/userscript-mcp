@@ -9,12 +9,17 @@ const GM_SHIM = `
   window.GM_getValue = (k, d) => { const v = localStorage.getItem("gm_" + k); return v == null ? d : JSON.parse(v); };
   window.GM_setValue = (k, v) => localStorage.setItem("gm_" + k, JSON.stringify(v));
   window.GM_registerMenuCommand = () => {};
+  // Like Tampermonkey, run a script's requests one at a time: a request sent while another is
+  // in flight waits for it. (A concurrent shim hid a real-world 25s stall once.)
+  let queue = Promise.resolve();
   window.GM_xmlhttpRequest = (d) => {
     const ctrl = new AbortController();
-    const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); }, d.timeout) : null;
-    realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
-      .then(async (r) => { clearTimeout(t); d.onload && d.onload({ status: r.status, responseText: await r.text() }); })
-      .catch((e) => { if (e.name !== "AbortError") d.onerror && d.onerror(e); });
+    queue = queue.then(() => new Promise((done) => {
+      const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); done(); }, d.timeout) : null;
+      realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
+        .then(async (r) => { clearTimeout(t); const text = await r.text(); done(); d.onload && d.onload({ status: r.status, responseText: text }); })
+        .catch((e) => { clearTimeout(t); done(); if (e.name !== "AbortError") d.onerror && d.onerror(e); });
+    }));
     return { abort: () => ctrl.abort() };
   };
 })();
