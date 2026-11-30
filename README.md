@@ -42,6 +42,7 @@ The token is generated on first run and stored in `~/.userscript-mcp/config.json
 | `navigate`, `go_back`, `reload` | Wait for the load, then return a snapshot. |
 | `console_logs`, `network_log` | Console messages, uncaught errors, and fetch/XHR requests captured from document-start. |
 | `handle_dialogs` | Sets whether `alert`/`confirm`/`prompt` are accepted or dismissed (default: accept). |
+| `capture_canvas` | Copies a `<canvas>`'s pixels and returns them as an image, for content a site draws instead of rendering as text. **Only registered when `allowCanvasCapture` is enabled.** Sites that draw to canvas to block scraping may watch for this. |
 | `evaluate` | Arbitrary JS. **Only registered when `allowEval` is enabled.** |
 
 Every action returns **what changed** afterwards. The result lists added (`+`), removed (`-`), and changed (`~`) snapshot lines, plus URL changes and any dialogs, so the agent rarely needs a follow-up snapshot. If an action triggers a full page load, it resolves as a navigation instead of timing out.
@@ -55,6 +56,7 @@ Every action returns **what changed** afterwards. The result lists added (`+`), 
 | `port` | `USERSCRIPT_MCP_PORT` | `17345` |
 | `allowedHosts` (e.g. `["*.example.com"]`) | `USERSCRIPT_MCP_ALLOWED_HOSTS` (comma-separated) | any host |
 | `allowEval` | `USERSCRIPT_MCP_ALLOW_EVAL=1` | `false` |
+| `allowCanvasCapture` | `USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE=1` | `false` |
 | — | `USERSCRIPT_MCP_DEV=1` | serves the `/playground` test page |
 | — | `USERSCRIPT_MCP_HOME` | `~/.userscript-mcp` |
 

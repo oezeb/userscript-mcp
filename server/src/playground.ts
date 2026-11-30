@@ -67,6 +67,9 @@ export function playgroundHtml(page: string): string {
 <div style="cursor:pointer" onclick="void 0"><a href="/playground?page=2">Wrapped link</a></div>
 <p>中文测试</p>
 <div id="drawn"><canvas id="chart" width="120" height="40"></canvas></div>
+<script>
+{ const ctx = document.getElementById("chart").getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 120, 40); ctx.fillStyle = "#000"; ctx.font = "16px sans-serif"; ctx.fillText("Drawn", 10, 26); }
+</script>
 <p><span>正</span><span>在</span><span>加载</span> <b>split</b><span>text</span><br><i>next line</i></p>
 <iframe title="Inner frame" srcdoc="<button onclick=&quot;this.textContent='frame clicked'&quot;>Frame button</button><input aria-label='Frame field'>"></iframe>
 <script>

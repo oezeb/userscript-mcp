@@ -31,9 +31,10 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
     return `${note ? note + "\n" : ""}<page tab="${tab.tabId}">\n${text}\n</page>`;
   };
 
-  const run = async (fn: () => Promise<string>): Promise<CallToolResult> => {
+  const run = async (fn: () => Promise<string | CallToolResult>): Promise<CallToolResult> => {
     try {
-      return textResult(await fn());
+      const out = await fn();
+      return typeof out === "string" ? textResult(out) : out;
     } catch (e) {
       return textResult(e instanceof Error ? e.message : String(e), true);
     }
@@ -59,7 +60,16 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
           const tab = bridge.resolveTab(requested);
           const timeout = opts.timeoutMs?.(args as z.infer<z.ZodObject<S>>) ?? 30_000;
           const result = await bridge.send(tab.tabId, name, rest, timeout);
-          return wrapPage(tab, formatResult(result));
+          const text = wrapPage(tab, formatResult(result));
+          if ("image" in result && result.image) {
+            return {
+              content: [
+                { type: "text", text },
+                { type: "image", data: result.image.data, mimeType: result.image.mimeType },
+              ],
+            };
+          }
+          return text;
         })) as never,
     );
   };
@@ -262,6 +272,23 @@ export function registerTools(server: McpServer, bridge: Bridge, cfg: Config): v
       "and list recent dialogs.",
     { accept: z.boolean(), promptText: z.string().optional() },
   );
+
+  if (cfg.allowCanvasCapture) {
+    forward(
+      "capture_canvas",
+      "Copy a <canvas>'s pixels and return them as an image, for content a site draws instead of rendering as " +
+        "text (snapshot shows such elements as `canvas ... [drawn, no text]`). Pass the canvas ref, or the ref of " +
+        "an element or same-origin iframe containing it (the largest canvas is used). Large canvases are scaled " +
+        "down to fit maxWidth/maxHeight. Some sites draw to canvas specifically to block scraping and may watch " +
+        "for this; it is off unless allowCanvasCapture is enabled.",
+      {
+        ref,
+        maxWidth: z.number().int().positive().optional().describe("Default 1600."),
+        maxHeight: z.number().int().positive().optional().describe("Default 4000."),
+      },
+      { readOnly: true },
+    );
+  }
 
   if (cfg.allowEval) {
     forward(

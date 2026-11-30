@@ -1,13 +1,15 @@
 // Maps tool names to their in-page implementations. Each returns text for the model.
 
+import type { ToolOutput } from "../../shared/protocol.js";
 import { click, fill, fillForm, hover, pressKey, scroll, selectOption, typeText } from "./actions.js";
+import { captureCanvas } from "./capture.js";
 import { consoleLog, dialogLog, dialogPolicy, networkLog } from "./hooks.js";
 import { allText, frameDoc, isA, queryAll } from "./dom.js";
 import { describe, refFor, resolveRef } from "./refs.js";
 import { formatEntry, header, snapshotText, walk } from "./snapshot.js";
 
 type Args = Record<string, any>;
-type Handler = (args: Args) => Promise<string> | string;
+type Handler = (args: Args) => Promise<string | ToolOutput> | string | ToolOutput;
 
 function ready(): Promise<void> {
   if (document.body) return Promise.resolve();
@@ -179,6 +181,7 @@ export const handlers: Record<string, Handler> = {
   network_log: networkLogs,
   handle_dialogs: handleDialogs,
   evaluate,
+  capture_canvas: captureCanvas,
   navigate,
   go_back: () => {
     beforeNavigate("");
@@ -192,7 +195,7 @@ export const handlers: Record<string, Handler> = {
   },
 };
 
-export async function runHandler(tool: string, args: Args): Promise<string> {
+export async function runHandler(tool: string, args: Args): Promise<string | ToolOutput> {
   const h = handlers[tool];
   if (!h) throw new Error(`Unknown tool ${tool} (userscript may be outdated; reinstall it).`);
   await ready();

@@ -59,4 +59,6 @@ export interface ResultMessage {
 
 export interface ToolOutput {
   text: string;
+  /** Base64 image (capture_canvas); scripts from 0.4.0 on. */
+  image?: { data: string; mimeType: string };
 }

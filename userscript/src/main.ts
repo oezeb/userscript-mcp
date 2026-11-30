@@ -76,8 +76,8 @@ async function main(): Promise<void> {
   const execute = async (cmd: Command): Promise<ResultMessage> => {
     automation.lastCommandAt = Date.now();
     try {
-      const text = await runHandler(cmd.tool, cmd.args);
-      return { id: cmd.id, ok: true, result: { text } };
+      const out = await runHandler(cmd.tool, cmd.args);
+      return { id: cmd.id, ok: true, result: typeof out === "string" ? { text: out } : out };
     } catch (e) {
       return { id: cmd.id, ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {

@@ -11,6 +11,8 @@ export interface Config {
   allowedHosts: string[] | null;
   /** Registers the `evaluate` tool (arbitrary JS in the page). Off by default. */
   allowEval: boolean;
+  /** Registers `capture_canvas` (copies canvas pixels as an image). Off by default. */
+  allowCanvasCapture: boolean;
   /** Serves the /playground test page. */
   dev: boolean;
   configFile: string;
@@ -21,6 +23,7 @@ interface StoredConfig {
   port?: number;
   allowedHosts?: string[];
   allowEval?: boolean;
+  allowCanvasCapture?: boolean;
 }
 
 /**
@@ -49,6 +52,9 @@ export function loadConfig(): Config {
     token: stored.token,
     allowedHosts: hostsEnv?.length ? hostsEnv : stored.allowedHosts?.length ? stored.allowedHosts : null,
     allowEval: env.USERSCRIPT_MCP_ALLOW_EVAL ? env.USERSCRIPT_MCP_ALLOW_EVAL === "1" : !!stored.allowEval,
+    allowCanvasCapture: env.USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE
+      ? env.USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE === "1"
+      : !!stored.allowCanvasCapture,
     dev: env.USERSCRIPT_MCP_DEV === "1",
     configFile,
   };

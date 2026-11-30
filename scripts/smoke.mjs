@@ -18,7 +18,7 @@ const transport = new StdioClientTransport({
   command: process.execPath,
   args: ["dist/server.js"],
   // Stable home so the token survives between runs and an already-open playground tab reconnects.
-  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_ALLOW_EVAL: "1", USERSCRIPT_MCP_HOME: HOME },
+  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_ALLOW_EVAL: "1", USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE: "1", USERSCRIPT_MCP_HOME: HOME },
   stderr: "inherit",
 });
 const client = new Client({ name: "smoke", version: "0" });
@@ -127,6 +127,17 @@ expect(out.includes("你好"), "get_text returns a field's value");
 expect(/canvas \[id=chart\] \[120x40\] \[drawn, no text\]/.test(snap), "snapshot reports canvas elements");
 out = await call("get_text", { ref: refOf(snap, /canvas \[id=chart\]/) });
 expect(out.includes("no text: the content is drawn on 1 canvas element"), "get_text explains canvas content");
+{
+  // Images aren't text, so call the client directly.
+  const res = await client.callTool({ name: "capture_canvas", arguments: { tabId, ref: refOf(snap, /canvas \[id=chart\]/) } });
+  const img = res.content.find((c) => c.type === "image");
+  const png = img && Buffer.from(img.data, "base64");
+  expect(!res.isError && img?.mimeType === "image/png" && png?.subarray(1, 4).toString() === "PNG", "capture_canvas returns a PNG");
+  expect(png?.readUInt32BE(16) === 120 && png?.readUInt32BE(20) === 40, "captured image has the canvas size");
+  const small = await client.callTool({ name: "capture_canvas", arguments: { tabId, ref: refOf(snap, /canvas \[id=chart\]/), maxWidth: 60 } });
+  const spng = Buffer.from(small.content.find((c) => c.type === "image")?.data ?? "", "base64");
+  expect(spng.length > 24 && spng.readUInt32BE(16) === 60 && spng.readUInt32BE(20) === 20, "capture_canvas scales to maxWidth");
+}
 out = await call("get_text", { ref: refOf(frameSnap, /iframe/) });
 expect(out.includes("frame clicked"), "get_text reads an iframe's content");
 
