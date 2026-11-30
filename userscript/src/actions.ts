@@ -447,16 +447,22 @@ function mainScroller(d: Document = document): Element {
   return largestScrollable(d) ?? docEl;
 }
 
-/** What scrolling inside `el` means: a frame's document, the element, a scrollable child, or an ancestor. */
+/**
+ * What scrolling inside `el` means: a frame's own document if it scrolls, else for other elements
+ * the element or its largest scrollable child; failing those, the nearest scrollable ancestor.
+ */
 function scrollerWithin(el: Element): Element | null {
   if (/^i?frame$/i.test(el.tagName)) {
     const fd = frameDoc(el);
     if (!fd) throw new Error(`${describe(el)} is cross-origin; its content can't be scrolled from here.`);
-    return mainScroller(fd);
+    const inside = mainScroller(fd);
+    if (isScrollable(inside)) return inside;
+    // A frame sized to its content scrolls with its container, not by itself (zhipin's resume panel).
+  } else {
+    if (isScrollable(el)) return el;
+    const inner = largestScrollable(el);
+    if (inner) return inner;
   }
-  if (isScrollable(el)) return el;
-  const inner = largestScrollable(el);
-  if (inner) return inner;
   for (let a = el.parentElement; a; a = a.parentElement) if (isScrollable(a)) return a;
   return null;
 }

@@ -146,6 +146,8 @@ expect(out.includes("no text: the content is drawn on 1 canvas element"), "get_t
   out = await call("scroll", { ref: long, direction: "down", pages: 10 });
   out = await call("scroll", { ref: long, direction: "down" });
   expect(out.includes("Nothing moved") && out.includes("already at the bottom"), "scroll reports the end of a frame");
+  out = await call("scroll", { ref: refOf(s, /iframe "Tall frame"/), direction: "down" });
+  expect(/Scrolled down inside <iframe>; position [1-9]\d* of 30\dpx/.test(out), "a frame that doesn't scroll itself scrolls its container");
   const wheelRef = refOf(await call("find", { query: "Wheel target" }, { show: false }), /Wheel target/);
   out = await call("scroll", { ref: wheelRef, direction: "down" });
   expect(out.includes("the page handled it itself") && out.includes("wheel down"), "wheel-handling widgets get a wheel event");
