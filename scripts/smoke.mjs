@@ -103,6 +103,15 @@ expect(out.includes("Card clicked"), "clickable div works");
 out = await call("click", { ref: refOf(snap, /button "Shadow button"/) });
 expect(out.includes("shadow clicked"), "shadow DOM click");
 
+expect(/link "Wrapped link" \[href=\/playground\?page=2\]/.test(snap), "pointer wrapper keeps the inner link");
+out = await call("find", { query: "中文" });
+expect(out.includes("中文测试"), "non-ASCII find query");
+const frameSnap = await call("snapshot", { interactiveOnly: true }, { show: false });
+out = await call("click", { ref: refOf(frameSnap, /button "Frame button"/) });
+expect(out.includes("frame clicked"), "click inside same-origin iframe");
+out = await call("fill", { ref: refOf(frameSnap, /textbox "Frame field"/), value: "你好" });
+expect(out.includes('value="你好"'), "fill inside iframe with non-ASCII value");
+
 out = await call("type", { ref: notes, text: "hello world" });
 expect(out.includes('value="hello world"'), "type into contenteditable");
 out = await call("press_key", { ref: email, key: "Control+a" });

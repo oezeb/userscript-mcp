@@ -376,8 +376,10 @@ export class Bridge extends EventEmitter {
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   if (res.writableEnded) return;
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(body));
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  // ASCII-only body: userscript managers may decode responses as Latin-1 regardless of the
+  // charset, which garbled non-ASCII command args (e.g. a Chinese `find` query) before 0.3.1.
+  res.end(JSON.stringify(body).replace(/[\u007f-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
 }
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {

@@ -2,6 +2,7 @@
 
 import { click, fill, fillForm, hover, pressKey, scroll, selectOption, typeText } from "./actions.js";
 import { consoleLog, dialogLog, dialogPolicy, networkLog } from "./hooks.js";
+import { allText, queryAll } from "./dom.js";
 import { describe, refFor, resolveRef } from "./refs.js";
 import { formatEntry, header, snapshotText, walk } from "./snapshot.js";
 
@@ -26,7 +27,7 @@ function find(args: Args): string {
 
   let entries = walk(document.body, { maxEntries: 20_000 }).entries;
   if (args.selector) {
-    const matched = new Set(document.querySelectorAll(args.selector));
+    const matched = new Set(queryAll(args.selector));
     entries = entries.filter((e) => matched.has(e.el) && e.role !== "text");
     if (!entries.length && matched.size) {
       // Matched elements have no role in the outline (generic divs): list them directly.
@@ -61,10 +62,10 @@ function waitFor(args: Args): Promise<string> {
   const { text, textGone, selector } = args;
   if (!text && !textGone && !selector) throw new Error("Give text, textGone, or selector.");
   const check = (): boolean => {
-    const body = document.body?.innerText ?? "";
+    const body = allText();
     if (text && !body.includes(text)) return false;
     if (textGone && body.includes(textGone)) return false;
-    if (selector && !document.querySelector(selector)) return false;
+    if (selector && !queryAll(selector).length) return false;
     return true;
   };
   return new Promise((resolve, reject) => {

@@ -17,7 +17,8 @@ const GM_SHIM = `
     queue = queue.then(() => new Promise((done) => {
       const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); done(); }, d.timeout) : null;
       realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
-        .then(async (r) => { clearTimeout(t); const text = await r.text(); done(); d.onload && d.onload({ status: r.status, responseText: text }); })
+        // Decode as Latin-1 like some managers do, so non-ASCII replies must be escaped by the bridge.
+        .then(async (r) => { clearTimeout(t); const text = new TextDecoder("latin1").decode(await r.arrayBuffer()); done(); d.onload && d.onload({ status: r.status, responseText: text }); })
         .catch((e) => { clearTimeout(t); done(); if (e.name !== "AbortError") d.onerror && d.onerror(e); });
     }));
     return { abort: () => ctrl.abort() };
@@ -61,6 +62,10 @@ export function playgroundHtml(page: string): string {
 <div contenteditable="true" aria-label="Notes" style="border:1px dashed #999;min-height:2em"></div>
 
 <fancy-widget></fancy-widget>
+
+<div style="cursor:pointer" onclick="void 0"><a href="/playground?page=2">Wrapped link</a></div>
+<p>中文测试</p>
+<iframe title="Inner frame" srcdoc="<button onclick=&quot;this.textContent='frame clicked'&quot;>Frame button</button><input aria-label='Frame field'>"></iframe>
 <script>
 customElements.define("fancy-widget", class extends HTMLElement {
   connectedCallback() {

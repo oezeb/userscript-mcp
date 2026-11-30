@@ -1,5 +1,6 @@
 // Accessibility-tree-style page outline with refs.
 
+import { frameDoc, isA, winOf } from "./dom.js";
 import { refFor } from "./refs.js";
 
 export interface Entry {
@@ -160,7 +161,7 @@ function attrsOf(el: Element, role: string): string[] {
     const href = el.getAttribute("href") ?? "";
     if (href && !href.startsWith("javascript:")) {
       try {
-        const u = new URL(href, location.href);
+        const u = new URL(href, el.ownerDocument.baseURI);
         a.push(`href=${clean(u.origin === location.origin ? u.pathname + u.search + u.hash : u.href, 80)}`);
       } catch {
         /* ignore */
@@ -175,7 +176,7 @@ function attrsOf(el: Element, role: string): string[] {
     a.push("selected");
   }
   if (el.getAttribute("aria-current") && el.getAttribute("aria-current") !== "false") a.push("current");
-  if (el === document.activeElement && el !== document.body) a.push("focused");
+  if (el === el.ownerDocument.activeElement && el !== el.ownerDocument.body) a.push("focused");
   return a;
 }
 
@@ -188,21 +189,22 @@ function isHidden(el: Element, style: CSSStyleDeclaration): boolean {
 
 /** Children in rendered order: shadow roots, slots, and same-origin iframes included. */
 function childrenOf(node: Node): Node[] {
-  if (node instanceof HTMLSlotElement) {
+  if (isA(node, "HTMLSlotElement")) {
     const assigned = node.assignedNodes({ flatten: true });
     return assigned.length ? assigned : [...node.childNodes];
   }
-  if (node instanceof Element && node.shadowRoot) return [...node.shadowRoot.childNodes];
-  if (node instanceof HTMLIFrameElement) {
-    try {
-      const body = node.contentDocument?.body;
-      return body ? [body] : [];
-    } catch {
-      return [];
-    }
+  if (node.nodeType === Node.ELEMENT_NODE && (node as Element).shadowRoot) return [...(node as Element).shadowRoot!.childNodes];
+  if (node.nodeType === Node.ELEMENT_NODE && /^i?frame$/i.test((node as Element).tagName)) {
+    const body = frameDoc(node as Element)?.body;
+    return body ? [body] : [];
   }
   return [...node.childNodes];
 }
+
+/** Things that already get their own entry; a pointer-cursor wrapper around one isn't "clickable". */
+const INTERACTIVE_SELECTOR =
+  "a[href], button, input:not([type=hidden]), select, textarea, summary, [contenteditable=''], [contenteditable=true], " +
+  "[role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [role=textbox], [role=combobox]";
 
 export interface WalkOptions {
   /** Stop after this many entries (protects against huge pages). */
@@ -229,34 +231,39 @@ export function walk(root: Element, opts: WalkOptions = {}): { entries: Entry[];
       }
       return;
     }
-    if (!(node instanceof Element)) return;
-    if (SKIP_TAGS.has(node.tagName)) return;
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const elNode = node as Element;
+    if (SKIP_TAGS.has(elNode.tagName)) return;
 
-    const style = getComputedStyle(node);
-    if (isHidden(node, style)) return;
+    const style = winOf(elNode).getComputedStyle(elNode);
+    if (isHidden(elNode, style)) return;
 
-    let role = roleOf(node);
+    let role = roleOf(elNode);
     const pointer = style.cursor === "pointer";
-    // Generic elements with click handlers are usually only detectable by their cursor.
-    if (!role && pointer && !parentPointer && node.tagName !== "LABEL" && node.tagName !== "svg") {
+    // Generic elements with click handlers are usually only detectable by their cursor. Wrappers
+    // around real links/buttons are skipped so those keep their own entries (and hrefs).
+    if (
+      !role && pointer && !parentPointer && elNode.tagName !== "LABEL" && elNode.tagName !== "svg" &&
+      !elNode.querySelector(INTERACTIVE_SELECTOR)
+    ) {
       role = "clickable";
     }
 
     if (!role) {
-      for (const c of childrenOf(node)) visit(c, depth, pointer || parentPointer);
+      for (const c of childrenOf(elNode)) visit(c, depth, pointer || parentPointer);
       return;
     }
 
     entries.push({
       depth,
       role,
-      name: nameOf(node, role),
-      attrs: attrsOf(node, role),
-      el: node,
-      interactive: INTERACTIVE_ROLES.has(role) || node.tagName === "IFRAME",
+      name: nameOf(elNode, role),
+      attrs: attrsOf(elNode, role),
+      el: elNode,
+      interactive: INTERACTIVE_ROLES.has(role) || elNode.tagName === "IFRAME",
     });
-    if (LEAF_ROLES.has(role) || node.tagName === "svg") return;
-    for (const c of childrenOf(node)) visit(c, depth + 1, pointer);
+    if (LEAF_ROLES.has(role) || elNode.tagName === "svg") return;
+    for (const c of childrenOf(elNode)) visit(c, depth + 1, pointer);
   };
 
   visit(root, 0, false);

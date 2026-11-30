@@ -1,6 +1,7 @@
 // DOM actions. Every action reports what changed afterwards.
 
 import { dialogLog, network } from "./hooks.js";
+import { allDocs, docOf, frameDoc, isA, winOf } from "./dom.js";
 import { describe, resolveRef } from "./refs.js";
 import { snapshotLines } from "./snapshot.js";
 
@@ -14,7 +15,8 @@ export function settle(quietMs = 300, maxMs = 3000): Promise<void> {
     const mo = new MutationObserver(() => {
       last = Date.now();
     });
-    mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // Same-origin frames too: on app shells like zhipin the content lives in an iframe.
+    for (const d of allDocs()) mo.observe(d, { subtree: true, childList: true, attributes: true, characterData: true });
     const tick = () => {
       const now = Date.now();
       if ((now - last >= quietMs && network.inflight <= 0) || now - start >= maxMs) {
@@ -94,7 +96,7 @@ function center(el: Element): { x: number; y: number } {
 
 function scrollIntoViewIfNeeded(el: Element): void {
   const r = el.getBoundingClientRect();
-  if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) {
+  if (r.top < 0 || r.left < 0 || r.bottom > winOf(el).innerHeight || r.right > winOf(el).innerWidth) {
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" as ScrollBehavior });
   }
 }
@@ -116,7 +118,7 @@ function mouse(el: Element, type: string, init: MouseEventInit): void {
 }
 
 function focusable(el: Element): el is HTMLElement {
-  return el instanceof HTMLElement && (el.tabIndex >= 0 || el.isContentEditable) && !(el as HTMLButtonElement).disabled;
+  return isA(el, "HTMLElement") && (el.tabIndex >= 0 || el.isContentEditable) && !(el as HTMLButtonElement).disabled;
 }
 
 export function hover(ref: unknown): Promise<string> {
@@ -148,8 +150,8 @@ export function click(args: {
     const base = { clientX: x, clientY: y, button, ...modifierInit(args.modifiers) };
 
     let warning = "";
-    const hit = document.elementFromPoint(x, y);
-    if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && !(hit instanceof HTMLLabelElement)) {
+    const hit = docOf(el).elementFromPoint(x, y);
+    if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && !(isA(hit, "HTMLLabelElement"))) {
       warning = ` Note: the element seems covered by ${describe(hit)}; events were sent to the target anyway.`;
     }
 
@@ -179,7 +181,8 @@ export function click(args: {
 
 /** Sets a value through the prototype setter so React/Vue value trackers notice the change. */
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const w = winOf(el) as unknown as typeof globalThis;
+  const proto = isA(el, "HTMLTextAreaElement") ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
   if (setter) setter.call(el, value);
   else el.value = value;
@@ -216,15 +219,15 @@ function selectValues(el: HTMLSelectElement, values: string[]): string[] {
 
 function fillOne(el: Element, value: string): string {
   const what = describe(el);
-  if (el instanceof HTMLSelectElement) return `Selected ${JSON.stringify(selectValues(el, [value]))} in ${what}.`;
-  if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+  if (isA(el, "HTMLSelectElement")) return `Selected ${JSON.stringify(selectValues(el, [value]))} in ${what}.`;
+  if (isA(el, "HTMLInputElement") && (el.type === "checkbox" || el.type === "radio")) {
     setChecked(el, !/^(false|0|off|no|unchecked)$/i.test(value.trim()));
     return `${el.checked ? "Checked" : "Unchecked"} ${what}.`;
   }
-  if (el instanceof HTMLInputElement && el.type === "file") {
+  if (isA(el, "HTMLInputElement") && el.type === "file") {
     throw new Error("File inputs cannot be filled; file upload is not supported yet.");
   }
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isA(el, "HTMLInputElement") || isA(el, "HTMLTextAreaElement")) {
     if (el.disabled || el.readOnly) throw new Error(`${what} is disabled or read-only.`);
     el.focus({ preventScroll: true });
     setNativeValue(el, value);
@@ -232,12 +235,12 @@ function fillOne(el: Element, value: string): string {
     fireChange(el);
     return `Filled ${what}.`;
   }
-  if (el instanceof HTMLElement && el.isContentEditable) {
+  if (isA(el, "HTMLElement") && el.isContentEditable) {
     el.focus({ preventScroll: true });
-    const sel = getSelection();
+    const sel = winOf(el).getSelection();
     sel?.selectAllChildren(el);
     // execCommand keeps editor frameworks (ProseMirror, Lexical, Draft...) in sync.
-    const ok = value ? document.execCommand("insertText", false, value) : document.execCommand("delete");
+    const ok = value ? docOf(el).execCommand("insertText", false, value) : docOf(el).execCommand("delete");
     if (!ok) {
       el.textContent = value;
       fireInput(el, value);
@@ -259,7 +262,7 @@ export function fillForm(args: { fields?: { ref: string; value: string }[] }): P
 
 export function selectOption(args: { ref?: unknown; values?: string[] }): Promise<string> {
   const el = resolveRef(args.ref);
-  if (!(el instanceof HTMLSelectElement)) {
+  if (!(isA(el, "HTMLSelectElement"))) {
     throw new Error(`${describe(el)} is not a native <select>. For custom dropdowns, click it and then click the option.`);
   }
   return withDiff(() => `Selected ${JSON.stringify(selectValues(el, args.values ?? []))}.`);
@@ -293,14 +296,14 @@ function keyEvent(el: Element, type: string, key: string, mods: Modifier[]): boo
 
 function isEditable(el: Element): el is HTMLInputElement | HTMLTextAreaElement | HTMLElement {
   return (
-    el instanceof HTMLTextAreaElement ||
-    (el instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit", "reset", "file", "image"].includes(el.type)) ||
-    (el instanceof HTMLElement && el.isContentEditable)
+    isA(el, "HTMLTextAreaElement") ||
+    (isA(el, "HTMLInputElement") && !["checkbox", "radio", "button", "submit", "reset", "file", "image"].includes(el.type)) ||
+    (isA(el, "HTMLElement") && el.isContentEditable)
   );
 }
 
 function insertText(el: Element, text: string): void {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isA(el, "HTMLInputElement") || isA(el, "HTMLTextAreaElement")) {
     let next: string;
     try {
       const start = el.selectionStart ?? el.value.length;
@@ -314,15 +317,15 @@ function insertText(el: Element, text: string): void {
     }
     fireInput(el, text);
   } else {
-    document.execCommand("insertText", false, text);
+    docOf(el).execCommand("insertText", false, text);
   }
 }
 
 function deleteBackward(el: Element): void {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isA(el, "HTMLInputElement") || isA(el, "HTMLTextAreaElement")) {
     setNativeValue(el, el.value.slice(0, -1));
     fireInput(el, null, "deleteContentBackward");
-  } else document.execCommand("delete");
+  } else docOf(el).execCommand("delete");
 }
 
 function focusables(): HTMLElement[] {
@@ -343,11 +346,11 @@ function pressOne(target: Element, key: string, mods: Modifier[]): void {
     if (printable && isEditable(target)) insertText(target, key);
     else if (key === "Backspace" && isEditable(target)) deleteBackward(target);
     else if (key === "Enter") {
-      if (target instanceof HTMLInputElement && target.form) target.form.requestSubmit();
-      else if (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable)) {
+      if (isA(target, "HTMLInputElement") && target.form) target.form.requestSubmit();
+      else if (isA(target, "HTMLTextAreaElement") || (isA(target, "HTMLElement") && target.isContentEditable)) {
         insertText(target, "\n");
-      } else if (target instanceof HTMLElement && (target.tagName === "BUTTON" || target.tagName === "A")) target.click();
-    } else if (key === " " && target instanceof HTMLElement && ["BUTTON", "SUMMARY"].includes(target.tagName)) {
+      } else if (isA(target, "HTMLElement") && (target.tagName === "BUTTON" || target.tagName === "A")) target.click();
+    } else if (key === " " && isA(target, "HTMLElement") && ["BUTTON", "SUMMARY"].includes(target.tagName)) {
       target.click();
     } else if (key === "Tab") {
       const list = focusables();
@@ -355,8 +358,8 @@ function pressOne(target: Element, key: string, mods: Modifier[]): void {
       const next = list[(i + (mods.includes("Shift") ? -1 : 1) + list.length) % list.length];
       next?.focus();
     } else if ((key === "a" || key === "A") && (mods.includes("Control") || mods.includes("Meta"))) {
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.select();
-      else document.execCommand("selectAll");
+      if (isA(target, "HTMLInputElement") || isA(target, "HTMLTextAreaElement")) target.select();
+      else docOf(target).execCommand("selectAll");
     }
   }
   keyEvent(target, "keyup", key, mods);
@@ -378,7 +381,12 @@ function parseChord(chord: string): { key: string; mods: Modifier[] } {
 function activeTarget(ref: unknown): Element {
   if (ref) return resolveRef(ref);
   let el: Element | null = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  // Descend through shadow roots and same-origin iframes to the element that really has focus.
+  for (;;) {
+    if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    else if (el && /^i?frame$/i.test(el.tagName) && frameDoc(el)?.activeElement) el = frameDoc(el)!.activeElement;
+    else break;
+  }
   return el ?? document.body;
 }
 
@@ -386,7 +394,7 @@ export function pressKey(args: { key?: string; ref?: unknown }): Promise<string>
   const target = activeTarget(args.ref);
   const { key, mods } = parseChord(String(args.key ?? ""));
   return withDiff(() => {
-    if (args.ref && target instanceof HTMLElement) target.focus({ preventScroll: true });
+    if (args.ref && isA(target, "HTMLElement")) target.focus({ preventScroll: true });
     pressOne(target, key, mods);
     return `Pressed ${args.key} on ${describe(target)}.`;
   });
