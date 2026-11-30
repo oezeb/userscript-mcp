@@ -25,7 +25,9 @@ const client = new Client({ name: "smoke", version: "0" });
 await client.connect(transport);
 
 let failures = 0;
+let defaultTab;
 async function call(name, args = {}, { expectError = false, show = true } = {}) {
+  if (defaultTab && name !== "list_tabs" && !("tabId" in args)) args = { ...args, tabId: defaultTab };
   const res = await client.callTool({ name, arguments: args });
   const text = res.content.map((c) => c.text).join("\n");
   const bad = !!res.isError !== expectError;
@@ -46,22 +48,29 @@ function expect(cond, msg) {
   } else console.log(`  ok: ${msg}`);
 }
 
-console.log(`Waiting for a tab: open ${BASE}/playground`);
+// Two tabs: the shim runs requests one at a time across tabs, like Tampermonkey, so this catches
+// a command's result queuing behind the other tab's held poll.
+console.log(`Waiting for two tabs: open ${BASE}/playground in two browser tabs`);
+const tabIds = (t) => [...t.matchAll(/^[* ] (\S+)  "/gm)].map((m) => m[1]);
 for (let i = 0; ; i++) {
   const t = await call("list_tabs", {}, { show: false });
-  if (!t.startsWith("No tabs")) break;
-  if (i > 120) throw new Error("no tab connected");
+  if (tabIds(t).length >= 2) break;
+  if (i > 120) throw new Error("two tabs did not connect");
   await new Promise((r) => setTimeout(r, 500));
 }
 const tabs = await call("list_tabs");
-const tabId = tabs.match(/\* (\S+)/)[1];
-expect(!tabs.includes("[outdated") && /serving userscript build \d+\.\d+\.\d+\+[0-9a-f]{7}/.test(tabs), "tab runs the served build");
+const [tabId, otherTab] = tabIds(tabs);
+defaultTab = tabId;
+expect(!tabs.includes("[outdated") && /serving userscript build \d+\.\d+\.\d+\+[0-9a-f]{7}/.test(tabs), "tabs run the served build");
 
-// Commands must not wait behind the held poll (the shim runs requests one at a time, like Tampermonkey).
-let t0 = Date.now();
-await call("console_logs", { limit: 1 }, { show: false });
-await call("console_logs", { limit: 1 }, { show: false });
-expect(Date.now() - t0 < 2000, `two trivial commands answered quickly (${Date.now() - t0}ms)`);
+// Let both tabs settle into held polls first, then make sure commands don't wait behind them.
+await new Promise((r) => setTimeout(r, 1500));
+for (const id of [tabId, otherTab, tabId]) {
+  const t0 = Date.now();
+  await call("console_logs", { tabId: id, limit: 1 }, { show: false });
+  await call("console_logs", { tabId: id, limit: 1 }, { show: false });
+  expect(Date.now() - t0 < 2000, `two trivial commands on ${id} answered quickly with two tabs open (${Date.now() - t0}ms)`);
+}
 
 const snap = await call("snapshot");
 expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");

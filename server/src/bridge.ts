@@ -17,8 +17,12 @@ import {
 import { hostAllowed, type Config } from "./config.js";
 import { playgroundHtml } from "./playground.js";
 
-/** A tab counts as connected if it polled within this window. */
-const ALIVE_MS = 15_000;
+/** A tab counts as connected if it polled within this window (polls can wait in the manager's queue). */
+const ALIVE_MS = POLL_HOLD_MS + 15_000;
+/** How long idle tabs wait before polling again while another tab is busy. */
+const STEP_ASIDE_MS = 300;
+/** Shortest hold when many tabs share the manager's request queue. */
+const MIN_HOLD_MS = 2_000;
 const MAX_BODY = 5 * 1024 * 1024;
 
 export interface TabState extends TabInfo {
@@ -199,10 +203,17 @@ export class Bridge extends EventEmitter {
     if (tab.waiter) this.answerWaiter(tab, { commands: [] });
 
     if (tab.queue.length) return send(res, 200, this.drain(tab));
+    // Tampermonkey runs the script's requests one at a time across all tabs. While any tab has
+    // work in flight, holding this poll would park that tab's next request (its result, or a
+    // new page's first poll) behind it, so answer at once and have this tab back off briefly.
+    if (this.busy()) {
+      debug(`poll → ${tab.tabId} step aside (busy)`);
+      return send(res, 200, { commands: [], retryAfterMs: STEP_ASIDE_MS });
+    }
 
     const timer = setTimeout(() => {
       if (tab.waiter?.res === res) this.answerWaiter(tab, this.drain(tab));
-    }, POLL_HOLD_MS);
+    }, this.holdMs());
     tab.waiter = { res, timer };
     // The response's "close" fires when the client goes away (or after we answer). The request's
     // "close" is useless here: it fires as soon as the body has been read.
@@ -272,6 +283,25 @@ export class Bridge extends EventEmitter {
       debug(`deliver ${c.tool} ${short(c.id)} → ${tab.tabId}/${tab.loadId}`);
     }
     return { commands };
+  }
+
+  /** Work is in flight: a command is pending, or a navigation is waiting for its new page. */
+  private busy(): boolean {
+    return this.pending.size > 0 || this.loadWaits > 0;
+  }
+  private loadWaits = 0;
+
+  /** Releases every held poll except `except`'s, so the manager's shared queue moves on. */
+  private releaseOthers(except?: TabState): void {
+    for (const t of this.tabs.values()) {
+      if (t !== except && t.waiter) this.answerWaiter(t, { commands: [], retryAfterMs: STEP_ASIDE_MS });
+    }
+  }
+
+  /** Polls take turns in the manager's queue, so split the hold among tabs to keep each one seen. */
+  private holdMs(): number {
+    const n = [...this.tabs.values()].filter((t) => this.isAlive(t)).length;
+    return Math.max(MIN_HOLD_MS, Math.floor(POLL_HOLD_MS / Math.max(1, n)));
   }
 
   private answerWaiter(tab: TabState, body: PollResponse): void {
@@ -347,6 +377,8 @@ export class Bridge extends EventEmitter {
       this.pending.set(id, { tabId, tool, resolve, reject, timer, sentAt: Date.now() });
       tab.queue.push({ id, tool, args });
       if (tab.waiter) this.answerWaiter(tab, this.drain(tab));
+      // The target's poll may be queued in the manager behind another tab's held poll.
+      this.releaseOthers(tab);
     });
   }
 
@@ -354,6 +386,9 @@ export class Bridge extends EventEmitter {
   waitForLoad(tabId: string, prevLoadId: string, timeoutMs: number): Promise<TabState> {
     const current = this.tabs.get(tabId);
     if (current && current.loadId !== prevLoadId) return Promise.resolve(current);
+    // Let the new page's first poll through the manager's queue.
+    this.loadWaits++;
+    this.releaseOthers();
     return new Promise((resolve, reject) => {
       const onTab = (tab: TabState) => {
         if (tab.tabId === tabId && tab.loadId !== prevLoadId) {
@@ -366,6 +401,7 @@ export class Bridge extends EventEmitter {
         reject(new Error(`Tab ${tabId} did not finish loading within ${timeoutMs}ms.`));
       }, timeoutMs);
       const cleanup = () => {
+        this.loadWaits--;
         clearTimeout(timer);
         this.off("tab", onTab);
       };

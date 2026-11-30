@@ -27,9 +27,10 @@ export interface TabInfo {
 }
 
 /**
- * The userscript keeps exactly one request open at a time: userscript managers may send a
- * script's requests one after another, so a result posted while a poll is held would wait for
- * the poll to end. Results therefore ride on the next poll.
+ * The userscript keeps exactly one request open at a time: Tampermonkey sends a script's
+ * requests one after another, across all tabs, so a result posted while any poll is held would
+ * wait for that poll to end. Results therefore ride on the next poll, and the bridge releases
+ * other tabs' held polls whenever one tab has work in flight.
  */
 export interface PollRequest extends TabInfo {
   results?: ResultMessage[];
@@ -45,6 +46,8 @@ export interface PollResponse {
   commands: Command[];
   /** Another page load claimed this tabId (e.g. a duplicated tab); pick a new one. */
   superseded?: boolean;
+  /** Wait this long before polling again (another tab is busy and must not queue behind us). */
+  retryAfterMs?: number;
 }
 
 export interface ResultMessage {

@@ -9,12 +9,13 @@ const GM_SHIM = `
   window.GM_getValue = (k, d) => { const v = localStorage.getItem("gm_" + k); return v == null ? d : JSON.parse(v); };
   window.GM_setValue = (k, v) => localStorage.setItem("gm_" + k, JSON.stringify(v));
   window.GM_registerMenuCommand = () => {};
-  // Like Tampermonkey, run a script's requests one at a time: a request sent while another is
-  // in flight waits for it. (A concurrent shim hid a real-world 25s stall once.)
-  let queue = Promise.resolve();
+  // Like Tampermonkey, run the script's requests one at a time across ALL tabs: a request sent
+  // while another is in flight (in any tab) waits for it. A Web Lock spans same-origin tabs.
+  // (A concurrent shim hid real-world 25s stalls twice.)
+  const serial = (fn) => navigator.locks.request("gm-xhr", fn);
   window.GM_xmlhttpRequest = (d) => {
     const ctrl = new AbortController();
-    queue = queue.then(() => new Promise((done) => {
+    serial(() => new Promise((done) => {
       const t = d.timeout ? setTimeout(() => { ctrl.abort(); d.ontimeout && d.ontimeout(); done(); }, d.timeout) : null;
       realFetch(d.url, { method: d.method, headers: d.headers, body: d.data, signal: ctrl.signal })
         // Decode as Latin-1 like some managers do, so non-ASCII replies must be escaped by the bridge.

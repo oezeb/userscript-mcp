@@ -1,10 +1,10 @@
 // Long-poll transport to the local bridge via GM_xmlhttpRequest
 // (not subject to the page's CSP, CORS, or Private Network Access rules).
 //
-// Exactly one request is open at a time. Userscript managers (Tampermonkey at least) may send a
-// script's requests one after another, so a second request sent while a poll is held would wait
-// for that poll to end. The loop therefore polls, runs the commands it got, and sends their
-// results in the next poll.
+// Exactly one request is open at a time. Tampermonkey sends a script's requests one after
+// another, across all tabs, so a request sent while any poll is held waits for that poll to end.
+// The loop therefore polls, runs the commands it got, and sends their results in the next poll;
+// the bridge keeps the shared queue moving (see Bridge.onPoll).
 
 import {
   DEFAULT_PORT,
@@ -75,12 +75,15 @@ export function startTransport(opts: TransportOptions): void {
     for (;;) {
       try {
         const body: PollRequest = { ...opts.info(), results };
-        const res = await post<PollResponse>("/api/poll", body, POLL_HOLD_MS + 10_000);
+        // Generous timeout: the request may first wait in the manager's queue behind other tabs' polls.
+        const res = await post<PollResponse>("/api/poll", body, 2 * POLL_HOLD_MS + 10_000);
         results = []; // delivered
         backoff = 1000;
         warned = false;
         if (res.superseded) opts.onSuperseded();
         for (const cmd of res.commands) results.push(await opts.execute(cmd));
+        // The bridge asks idle tabs to step aside while another tab is working.
+        if (!res.commands.length && res.retryAfterMs) await sleep(Math.min(res.retryAfterMs, 5000));
       } catch (e) {
         // Unsent results are kept and retried with the next poll.
         const status = e instanceof HttpError ? e.status : 0;
