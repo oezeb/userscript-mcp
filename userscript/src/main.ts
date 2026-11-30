@@ -1,7 +1,8 @@
 import type { Command, ResultMessage, TabInfo } from "../../shared/protocol.js";
 import { onBeforeNavigate, runHandler } from "./handlers.js";
 import { automation, installHooks } from "./hooks.js";
-import { startTransport } from "./transport.js";
+import { createBadge, type Badge } from "./status.js";
+import { getPort, startTransport } from "./transport.js";
 
 // Runs at document-start so console/network/dialog hooks catch early activity.
 installHooks();
@@ -72,9 +73,25 @@ async function main(): Promise<void> {
     focusedAt,
   });
 
+  // The badge is a convenience: if it fails on some page, the link to the bridge must still work.
+  let badge: Badge = { link() {}, working() {}, toggle() {} };
+  try {
+    badge = createBadge(() => ({ tabId, build: __USERSCRIPT_BUILD__, port: getPort() }));
+  } catch (e) {
+    console.debug("[userscript-mcp] status badge unavailable:", e);
+  }
+  const safe = (f: () => void) => {
+    try {
+      f();
+    } catch {
+      /* badge only */
+    }
+  };
+
   // Commands run one at a time, in arrival order (the transport awaits each one).
   const execute = async (cmd: Command): Promise<ResultMessage> => {
     automation.lastCommandAt = Date.now();
+    safe(() => badge.working(cmd.tool));
     try {
       const out = await runHandler(cmd.tool, cmd.args);
       return { id: cmd.id, ok: true, result: typeof out === "string" ? { text: out } : out };
@@ -82,6 +99,7 @@ async function main(): Promise<void> {
       return { id: cmd.id, ok: false, error: e instanceof Error ? e.message : String(e) };
     } finally {
       automation.lastCommandAt = Date.now();
+      safe(() => badge.working(null));
     }
   };
 
@@ -91,6 +109,7 @@ async function main(): Promise<void> {
     onSuperseded: () => {
       tabId = saveTabId(newTabId());
     },
+    onState: (s) => safe(() => badge.link(s)),
   });
 
   onBeforeNavigate((url) => GM_setValue(PENDING_NAV_KEY, { tabId, url, ts: Date.now() }));
@@ -111,6 +130,7 @@ async function main(): Promise<void> {
     const token = window.prompt("userscript-mcp token (from ~/.userscript-mcp/config.json):", "");
     if (token != null) GM_setValue("token", token.trim());
   });
+  GM_registerMenuCommand("Toggle status badge", () => safe(() => badge.toggle()));
 }
 
 void main();

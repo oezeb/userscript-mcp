@@ -88,6 +88,22 @@ for (const id of [tabId, otherTab, tabId]) {
 const snap = await call("snapshot");
 expect(snap.includes('heading "Playground page 1"'), "snapshot has heading");
 expect(snap.includes('button "Shadow button"'), "snapshot walks shadow DOM");
+
+// Status badge: mounted on <html>, invisible to snapshots, and lets clicks through while a command runs.
+expect(!snap.includes("userscript-mcp") && !snap.includes("Tab id"), "status badge stays out of snapshots");
+{
+  const corner = `document.elementFromPoint(document.documentElement.clientWidth - 18, document.documentElement.clientHeight - 18)?.tagName`;
+  let r = await call("evaluate", {
+    code: `(() => { const b = document.querySelector("userscript-mcp-status"); ` +
+      `setTimeout(() => { window.__idleHit = ${corner}; }, 300); ` +
+      `return "parent=" + b?.parentNode?.nodeName + " during=" + ${corner}; })()`,
+  }, { show: false });
+  expect(r.includes("parent=HTML"), "status badge is mounted on <html>");
+  expect(/during=(?!USERSCRIPT-MCP-STATUS)/.test(r), "status badge lets clicks through while a command runs");
+  await new Promise((r) => setTimeout(r, 400));
+  r = await call("evaluate", { code: "window.__idleHit" }, { show: false });
+  expect(r.includes("USERSCRIPT-MCP-STATUS"), "status badge is hoverable when idle");
+}
 expect(/clickable "Clickable card/.test(snap), "cursor:pointer div is clickable");
 
 const found = await call("find", { role: "textbox" });

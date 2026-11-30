@@ -1,6 +1,6 @@
 {
   "name": "userscript-mcp",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "MCP server that inspects and controls web pages in your real browser through a userscript.",
   "type": "module",
   "bin": {

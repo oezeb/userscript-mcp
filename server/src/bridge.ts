@@ -208,13 +208,13 @@ export class Bridge extends EventEmitter {
     // Replace any poll still held for this tab.
     if (tab.waiter) this.answerWaiter(tab, { commands: [] });
 
-    if (tab.queue.length) return send(res, 200, this.drain(tab));
+    if (tab.queue.length) return send(res, 200, this.withBuild(this.drain(tab)));
     // Tampermonkey runs the script's requests one at a time across all tabs. While any tab has
     // work in flight, holding this poll would park that tab's next request (its result, or a
     // new page's first poll) behind it, so answer at once and have this tab back off briefly.
     if (this.busy() || this.makingWay()) {
       debug(`poll → ${tab.tabId} step aside (${this.busy() ? "busy" : `making way for ${this.makeWayFor?.tabId}`})`);
-      return send(res, 200, { commands: [], retryAfterMs: STEP_ASIDE_MS });
+      return send(res, 200, this.withBuild({ commands: [], retryAfterMs: STEP_ASIDE_MS }));
     }
 
     const timer = setTimeout(() => {
@@ -343,7 +343,13 @@ export class Bridge extends EventEmitter {
     tab.waiter = undefined;
     clearTimeout(w.timer);
     debug(`poll → ${tab.tabId} commands=${body.commands.length}${body.superseded ? " superseded" : ""}`);
-    send(w.res, 200, body);
+    send(w.res, 200, this.withBuild(body));
+  }
+
+  /** Poll replies name the build this server serves, so a tab can show that it is outdated. */
+  private withBuild(body: PollResponse): PollResponse {
+    const serverBuild = this.expectedBuild();
+    return serverBuild ? { ...body, serverBuild } : body;
   }
 
   // ---------------------------------------------------------------- API for tools

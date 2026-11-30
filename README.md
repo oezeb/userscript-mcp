@@ -25,6 +25,17 @@ While the server is running, open **http://127.0.0.1:17345/userscript-mcp.user.j
 
 The token is generated on first run and stored in `~/.userscript-mcp/config.json`. If you install `dist/userscript-mcp.user.js` by hand instead, set the token from the userscript manager's menu ("Set MCP bridge token").
 
+Each tab shows a small status dot in its bottom-right corner:
+
+| Colour | Meaning |
+|---|---|
+| Green | Connected to the bridge |
+| Blue, pulsing | Running a command |
+| Yellow | Connecting, or connected with an outdated script (reinstall and reload) |
+| Red | Bridge unreachable, or it refused the tab (token or host) |
+
+Hover or click the dot for details: the build, bridge port, last contact, tab id and last command. Turn it off for all sites with "Toggle status badge" in the userscript menu. The dot sits outside the page's `<body>` in a closed shadow root, so snapshots don't include it. It lets clicks through while a command runs. Pages can still detect that it exists.
+
 ## Tools
 
 | Tool | Purpose |

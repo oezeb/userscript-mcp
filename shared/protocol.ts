@@ -48,6 +48,8 @@ export interface PollResponse {
   superseded?: boolean;
   /** Wait this long before polling again (another tab is busy and must not queue behind us). */
   retryAfterMs?: number;
+  /** Userscript build the server serves (from 0.5.0), shown by the tab's status badge when it differs. */
+  serverBuild?: string;
 }
 
 export interface ResultMessage {

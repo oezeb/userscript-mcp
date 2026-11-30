@@ -24,7 +24,7 @@ const BAKED_PORT = "__USERSCRIPT_MCP_PORT__";
 export function getToken(): string {
   return GM_getValue<string>("token", "") || (BAKED_TOKEN.startsWith("__") ? "" : BAKED_TOKEN);
 }
-function getPort(): number {
+export function getPort(): number {
   return GM_getValue<number>("port", 0) || (BAKED_PORT.startsWith("__") ? DEFAULT_PORT : Number(BAKED_PORT));
 }
 
@@ -75,6 +75,22 @@ export interface TransportOptions {
   execute: (cmd: Command) => Promise<ResultMessage>;
   /** Called when another page load claimed our tabId. */
   onSuperseded: () => void;
+  /** Called whenever the link to the bridge changes state (for the status badge). */
+  onState?: (s: LinkState) => void;
+}
+
+export type LinkStatus = "connecting" | "connected" | "unreachable" | "refused";
+
+export interface LinkState {
+  status: LinkStatus;
+  /** Why the last request failed (unreachable/refused). */
+  detail?: string;
+  /** When a reply from the bridge last arrived. */
+  lastOkAt?: number;
+  /** When the next attempt is due, while backing off after a failure. */
+  retryAt?: number;
+  /** Build the server serves, from its last reply. */
+  serverBuild?: string;
 }
 
 export interface Transport {
@@ -99,6 +115,12 @@ export function startTransport(opts: TransportOptions): Transport {
       interrupt = done;
     });
 
+  const state: LinkState = { status: "connecting" };
+  const report = (patch: Partial<LinkState>) => {
+    Object.assign(state, patch);
+    opts.onState?.({ ...state });
+  };
+
   void (async () => {
     let results: ResultMessage[] = [];
     let backoff = 1000;
@@ -111,6 +133,7 @@ export function startTransport(opts: TransportOptions): Transport {
           interrupt = abort;
         });
         interrupt = null;
+        report({ status: "connected", detail: undefined, retryAt: undefined, lastOkAt: Date.now(), serverBuild: res.serverBuild });
         results = []; // delivered
         backoff = 1000;
         warned = false;
@@ -132,7 +155,14 @@ export function startTransport(opts: TransportOptions): Transport {
               `Use the userscript menu to set the token, or reinstall the script from the bridge.`,
           );
         }
-        await wait(status === 401 || status === 403 ? 30_000 : backoff);
+        const refused = status === 401 || status === 403;
+        const delay = refused ? 30_000 : backoff;
+        report({
+          status: refused ? "refused" : "unreachable",
+          detail: refused ? (status === 401 ? "bad or missing token" : "host not allowed") : e instanceof Error ? e.message : String(e),
+          retryAt: Date.now() + delay,
+        });
+        await wait(delay);
         backoff = Math.min(backoff * 2, 30_000);
       }
     }
