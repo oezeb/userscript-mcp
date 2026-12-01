@@ -64,6 +64,8 @@ export class Bridge extends EventEmitter {
   private server?: http.Server;
   /** Set when the HTTP server failed to start (e.g. port in use). */
   startError?: string;
+  /** Serves /mcp in HTTP mode (after the host and bearer-token checks). */
+  mcpHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
 
   constructor(
     private cfg: Config,
@@ -118,8 +120,8 @@ export class Bridge extends EventEmitter {
         log(this.startError);
         resolve();
       });
-      server.listen(this.cfg.port, "127.0.0.1", () => {
-        log(`bridge listening on http://127.0.0.1:${this.cfg.port}`);
+      server.listen(this.cfg.port, this.cfg.bindHost, () => {
+        log(`bridge listening on http://${this.cfg.bindHost}:${this.cfg.port}`);
         log(`install the userscript from ${this.installUrl}`);
         resolve();
       });
@@ -140,6 +142,17 @@ export class Bridge extends EventEmitter {
       return send(res, 403, { error: "bad host" });
     }
     const url = new URL(req.url ?? "/", `http://${host}`);
+
+    if (url.pathname === "/mcp") {
+      if (!this.mcpHandler) return send(res, 404, { error: "MCP over HTTP is off; start with --http" });
+      const auth = req.headers.authorization;
+      const bearer = typeof auth === "string" && /^Bearer /i.test(auth) ? auth.slice(7).trim() : undefined;
+      if (!safeEqual(bearer, this.cfg.mcpToken)) {
+        res.setHeader("www-authenticate", "Bearer");
+        return send(res, 401, { error: "missing or bad bearer token" });
+      }
+      return this.mcpHandler(req, res);
+    }
 
     if (req.method === "GET") {
       if (url.pathname === "/userscript-mcp.user.js") return this.serveUserscript(res);
@@ -192,10 +205,7 @@ export class Bridge extends EventEmitter {
   }
 
   private checkToken(header: string | string[] | undefined): boolean {
-    if (typeof header !== "string") return false;
-    const a = Buffer.from(header);
-    const b = Buffer.from(this.cfg.token);
-    return a.length === b.length && timingSafeEqual(a, b);
+    return safeEqual(header, this.cfg.token);
   }
 
   private onPoll(info: TabInfo, res: http.ServerResponse, carriesResults = false): void {
@@ -457,7 +467,14 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body).replace(/[\u007f-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function safeEqual(given: unknown, expected: string): boolean {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function readJson(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];

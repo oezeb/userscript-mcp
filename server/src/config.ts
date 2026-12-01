@@ -6,7 +6,14 @@ import { DEFAULT_PORT } from "../../shared/protocol.js";
 
 export interface Config {
   port: number;
+  /** Address the HTTP server listens on. The install URL always says 127.0.0.1. */
+  bindHost: string;
+  /** Authenticates the userscript (baked into the served script). */
   token: string;
+  /** Authenticates MCP clients in HTTP mode (Authorization: Bearer). Separate from `token`, which every browser holds. */
+  mcpToken: string;
+  /** Serve MCP over Streamable HTTP at /mcp instead of stdio. */
+  http: boolean;
   /** Hostname globs ("*.example.com") the bridge accepts tabs from; null = any. */
   allowedHosts: string[] | null;
   /** Registers the `evaluate` tool (arbitrary JS in the page). Off by default. */
@@ -20,6 +27,7 @@ export interface Config {
 
 interface StoredConfig {
   token?: string;
+  mcpToken?: string;
   port?: number;
   allowedHosts?: string[];
   allowEval?: boolean;
@@ -39,8 +47,9 @@ export function loadConfig(): Config {
   if (fs.existsSync(configFile)) {
     stored = JSON.parse(fs.readFileSync(configFile, "utf8")) as StoredConfig;
   }
-  if (!stored.token) {
-    stored.token = randomBytes(24).toString("hex");
+  if (!stored.token || !stored.mcpToken) {
+    stored.token ||= randomBytes(24).toString("hex");
+    stored.mcpToken ||= randomBytes(24).toString("hex");
     fs.writeFileSync(configFile, JSON.stringify(stored, null, 2) + "\n", { mode: 0o600 });
   }
 
@@ -49,7 +58,10 @@ export function loadConfig(): Config {
 
   return {
     port: Number(env.USERSCRIPT_MCP_PORT ?? stored.port ?? DEFAULT_PORT),
+    bindHost: env.USERSCRIPT_MCP_BIND_HOST || "127.0.0.1",
     token: stored.token,
+    mcpToken: env.USERSCRIPT_MCP_MCP_TOKEN || stored.mcpToken,
+    http: env.USERSCRIPT_MCP_HTTP === "1" || process.argv.includes("--http"),
     allowedHosts: hostsEnv?.length ? hostsEnv : stored.allowedHosts?.length ? stored.allowedHosts : null,
     allowEval: env.USERSCRIPT_MCP_ALLOW_EVAL ? env.USERSCRIPT_MCP_ALLOW_EVAL === "1" : !!stored.allowEval,
     allowCanvasCapture: env.USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE

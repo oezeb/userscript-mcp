@@ -1,0 +1,18 @@
+services:
+  userscript-mcp:
+    build: .
+    image: userscript-mcp:latest
+    restart: unless-stopped
+    ports:
+      # Host loopback only: the browser and MCP clients on this machine reach it at 127.0.0.1:17345.
+      # Keep the host and container ports equal: the bridge only accepts Host 127.0.0.1:<port>.
+      - "127.0.0.1:17345:17345"
+    environment:
+      # Pages the userscript may report from (comma-separated globs). Remove to allow any site.
+      USERSCRIPT_MCP_ALLOWED_HOSTS: "*.zhipin.com"
+    volumes:
+      # config.json (userscript token + MCP token) lives here and survives rebuilds.
+      - userscript-mcp-data:/data
+
+volumes:
+  userscript-mcp-data:

@@ -65,6 +65,9 @@ Every action returns **what changed** afterwards. The result lists added (`+`), 
 | Key | Env var | Default |
 |---|---|---|
 | `port` | `USERSCRIPT_MCP_PORT` | `17345` |
+| — | `USERSCRIPT_MCP_BIND_HOST` | `127.0.0.1` (listen address; the install URL always says `127.0.0.1`) |
+| — | `USERSCRIPT_MCP_HTTP=1` or `--http` | off (stdio) |
+| `mcpToken` | `USERSCRIPT_MCP_MCP_TOKEN` | generated on first run |
 | `allowedHosts` (e.g. `["*.example.com"]`) | `USERSCRIPT_MCP_ALLOWED_HOSTS` (comma-separated) | any host |
 | `allowEval` | `USERSCRIPT_MCP_ALLOW_EVAL=1` | `false` |
 | `allowCanvasCapture` | `USERSCRIPT_MCP_ALLOW_CANVAS_CAPTURE=1` | `false` |
@@ -73,9 +76,40 @@ Every action returns **what changed** afterwards. The result lists added (`+`), 
 
 If you change the port, reinstall the userscript so it picks up the new port.
 
+## HTTP mode (one shared server)
+
+By default each MCP client starts its own server over stdio. Only one process can own the bridge port, so a second client fails with "Port 17345 is already in use". In HTTP mode you run one long-lived server instead, and any number of MCP clients share it:
+
+```sh
+node dist/server.js --http        # or USERSCRIPT_MCP_HTTP=1
+```
+
+- **Endpoint:** Streamable HTTP at `http://127.0.0.1:17345/mcp`, on the same port as the bridge. Each client gets its own MCP session, and all of them see the same tabs.
+- **Auth:** send `Authorization: Bearer <mcpToken>`; anything else gets 401. `mcpToken` is in `config.json`, next to the userscript's `token`. The two are separate on purpose: every browser holds the userscript token, and the MCP token controls all tabs.
+- **Host check:** `/mcp` applies the same Host-header check as the bridge, so connect through `127.0.0.1` or `localhost` on the bridge port.
+
+An MCP client config looks like this:
+
+```json
+{ "url": "http://127.0.0.1:17345/mcp", "headers": { "Authorization": "Bearer <mcpToken>" } }
+```
+
+### Docker
+
+```sh
+docker compose up -d --build
+docker compose exec userscript-mcp cat /data/config.json   # token and mcpToken
+```
+
+`docker-compose.yml` publishes the port on the host's loopback only (`127.0.0.1:17345:17345`). It keeps `config.json` in the `userscript-mcp-data` volume, so the tokens survive rebuilds. Its example `USERSCRIPT_MCP_ALLOWED_HOSTS` is `*.zhipin.com`. Inside the container the server binds `0.0.0.0`, which Docker needs for port publishing.
+
+- **Port:** keep the host and container ports equal, because the Host check expects `127.0.0.1:<port>`.
+- **Install:** install the userscript from `http://127.0.0.1:17345/userscript-mcp.user.js` as usual. Its token is the container's, so reinstall after recreating the volume.
+- **Updates:** after `docker compose up -d --build`, reinstall the userscript if the build changed. The status badge and `list_tabs` tell you when it has.
+
 ## Security model
 
-- The bridge listens on `127.0.0.1` only. It rejects requests whose `Host` header isn't loopback (a DNS-rebinding guard). Every API call needs the token.
+- The bridge listens on `127.0.0.1` only, unless you set `USERSCRIPT_MCP_BIND_HOST`. The Docker setup binds `0.0.0.0` inside the container but publishes the port to host loopback only. Don't bind `0.0.0.0` directly on a machine: a remote client can forge the `Host` header, so anyone on the network who learns a token could reach the bridge. It rejects requests whose `Host` header isn't loopback (a DNS-rebinding guard). Every API call needs the token.
 - It sends no CORS headers, so ordinary web pages can't read the userscript (which contains the token) or call the API.
 - Tool results are wrapped in `<page>` tags and marked as untrusted, because page text can contain prompt injection.
 - Dialog hooks only auto-answer while automation is active (within 30s of a command). Otherwise your normal browsing gets the real dialogs.
@@ -100,6 +134,8 @@ npm run smoke   # then open http://127.0.0.1:17345/playground in any browser
 ```
 
 The smoke test starts the server in dev mode and drives the playground page through every tool over a real MCP client. The playground shims the `GM_*` APIs, so no userscript manager is needed. Set `USERSCRIPT_MCP_PORT` to run it next to a server already on the default port.
+
+`npm run smoke:http` covers HTTP mode. It starts `--http` on port 17348, checks `/mcp` auth and the Host check, then connects two MCP clients and has both snapshot the same playground tab (open `http://127.0.0.1:17348/playground`).
 
 ### Versioning
 
