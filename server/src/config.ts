@@ -86,6 +86,34 @@ export function hostAllowed(cfg: Config, url: string): boolean {
   });
 }
 
+/** Userscript metadata for the same hostname globs the bridge checks on hello and poll. */
+export function userscriptMatches(cfg: Config): string {
+  if (!cfg.allowedHosts || cfg.allowedHosts.includes("*")) return "// @match        *://*/*";
+
+  const rules = new Set<string>();
+  for (const pattern of cfg.allowedHosts) {
+    const host = pattern.toLowerCase();
+    // Never interpolate URLs, whitespace or extra metadata lines into the install header.
+    if (!/^[a-z0-9_*-]+(?:\.[a-z0-9_*-]+)*\.?$/.test(host) && !/^\[[a-f0-9:.]+\]$/.test(host)) {
+      throw new Error(`Invalid allowedHosts hostname: ${JSON.stringify(pattern)}`);
+    }
+    const subdomains = host.startsWith("*.");
+    const base = subdomains ? host.slice(2) : host;
+    if (base.includes("*") || base.startsWith("[")) {
+      // @match cannot express partial wildcards like app-*.example.com. Match only the hostname.
+      const source = host.split("*").map(escapeRegExp).join("[a-z0-9_.-]*");
+      rules.add(String.raw`// @include      /^https?:\/\/${source}(?::\d+)?\//`);
+      continue;
+    }
+    rules.add(`// @match        *://${host}/*`);
+    // A manager's *.example.com also matches example.com; the bridge's glob does not.
+    if (subdomains && !hostAllowed(cfg, `https://${base}/`)) {
+      rules.add(String.raw`// @exclude      /^https?:\/\/${escapeRegExp(base)}(?::\d+)?\//`);
+    }
+  }
+  return [...rules].join("\n");
+}
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

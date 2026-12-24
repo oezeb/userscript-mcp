@@ -74,7 +74,9 @@ Every action returns **what changed** afterwards. The result lists added (`+`), 
 | — | `USERSCRIPT_MCP_DEV=1` | serves the `/playground` test page |
 | — | `USERSCRIPT_MCP_HOME` | `~/.userscript-mcp` |
 
-If you change the port, reinstall the userscript so it picks up the new port.
+The bridge generates `@match` lines when you download the userscript from the install URL. For example, `USERSCRIPT_MCP_ALLOWED_HOSTS=example.com,*.example.com` covers the site and its subdomains. `*.example.com` alone excludes the bare domain. Use hostnames without schemes, ports or paths. Globs such as `app-*.example.com` use a regex `@include` because `@match` cannot express them.
+
+With no allowlist or with `*`, the script runs on all HTTP(S) sites. The raw `dist/userscript-mcp.user.js` also matches all sites; use the install URL for a scoped script. After changing the allowlist or port, restart the server, reinstall the userscript and reload open tabs.
 
 ## HTTP mode (one shared server)
 
@@ -113,7 +115,7 @@ docker compose exec userscript-mcp cat /data/config.json   # token and mcpToken
 - It sends no CORS headers, so ordinary web pages can't read the userscript (which contains the token) or call the API.
 - Tool results are wrapped in `<page>` tags and marked as untrusted, because page text can contain prompt injection.
 - Dialog hooks only auto-answer while automation is active (within 30s of a command). Otherwise your normal browsing gets the real dialogs.
-- You can use `allowedHosts` to keep the agent away from sensitive sites. You can also narrow the userscript's `@match`.
+- The bridge checks `allowedHosts` on tab registration and polling even if the installed userscript has broader permissions.
 
 ## Known limitations
 

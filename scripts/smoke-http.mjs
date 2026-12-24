@@ -16,7 +16,10 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const HOME = join(tmpdir(), "userscript-mcp-smoke-http");
 
 const proc = spawn(process.execPath, ["dist/server.js", "--http"], {
-  env: { ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_PORT: String(PORT), USERSCRIPT_MCP_HOME: HOME },
+  env: {
+    ...process.env, USERSCRIPT_MCP_DEV: "1", USERSCRIPT_MCP_PORT: String(PORT), USERSCRIPT_MCP_HOME: HOME,
+    USERSCRIPT_MCP_ALLOWED_HOSTS: "127.0.0.1, *.example.com, example.org, *.example.org",
+  },
   stdio: ["ignore", "inherit", "pipe"],
 });
 let stderr = "";
@@ -44,6 +47,12 @@ for (let i = 0; !stderr.includes("MCP endpoint"); i++) {
 const { mcpToken, token } = JSON.parse(readFileSync(join(HOME, "config.json"), "utf8"));
 expect(mcpToken && mcpToken !== token, "a separate MCP token is generated");
 
+const script = await (await fetch(`${BASE}/userscript-mcp.user.js`)).text();
+const matches = [...script.matchAll(/^\/\/ @match\s+(\S+)/gm)].map((m) => m[1]);
+expect(matches.join(",") === "*://127.0.0.1/*,*://*.example.com/*,*://example.org/*,*://*.example.org/*", "install header matches only configured hosts");
+const exclusions = [...script.matchAll(/^\/\/ @exclude\s+\/(.+)\/$/gm)].map((m) => new RegExp(m[1]));
+expect(exclusions.length === 1 && exclusions[0].test("https://example.com:443/") && !exclusions[0].test("https://www.example.com/"), "only the unlisted bare domain is excluded");
+
 /** Raw request, so the Host header can be set. */
 function raw(path, { method = "POST", headers = {}, body = "" } = {}) {
   return new Promise((resolve, reject) => {
@@ -56,6 +65,10 @@ function raw(path, { method = "POST", headers = {}, body = "" } = {}) {
   });
 }
 const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } });
+expect(
+  (await raw("/api/hello", { headers: { "x-userscript-mcp-token": token }, body: JSON.stringify({ url: "https://example.com/" }) })) === 403,
+  "the bridge still rejects the unlisted bare domain",
+);
 expect((await raw("/mcp", { body: init })) === 401, "/mcp without a token is refused (401)");
 expect((await raw("/mcp", { body: init, headers: { authorization: `Bearer ${token}` } })) === 401, "/mcp refuses the userscript's token (401)");
 expect((await raw("/mcp", { body: init, headers: { authorization: `Bearer ${mcpToken}`, host: `evil.example:${PORT}` } })) === 403, "/mcp checks the Host header (403)");
@@ -91,6 +104,7 @@ for (let i = 0; !tabId; i++) {
 
 const [la, lb] = await Promise.all([a.call("list_tabs"), b.call("list_tabs")]);
 expect(la.includes(tabId) && lb.includes(tabId), "both clients see the same tab");
+expect(!la.includes("[outdated"), "the served script and bridge agree on the scoped build");
 const [sa, sb] = await Promise.all([a.call("snapshot", { tabId }), b.call("snapshot", { tabId })]);
 expect(sa.includes('heading "Playground page 1"') && sb.includes('heading "Playground page 1"'), "both clients snapshot the tab concurrently");
 

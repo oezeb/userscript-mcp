@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const BUILD_PLACEHOLDER = "__USERSCRIPT_MCP_BUILD__";
 
+// Keep the all-sites @match for manual installs. The bridge replaces it with the configured scope.
 const userscriptHeader = `// ==UserScript==
 // @name         userscript-mcp
 // @namespace    userscript-mcp

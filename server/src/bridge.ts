@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -14,7 +14,7 @@ import {
   type TabInfo,
   type ToolOutput,
 } from "../../shared/protocol.js";
-import { hostAllowed, type Config } from "./config.js";
+import { hostAllowed, userscriptMatches, type Config } from "./config.js";
 import { playgroundHtml } from "./playground.js";
 
 /** A tab counts as connected if it polled within this window (polls can wait in the manager's queue). */
@@ -67,28 +67,45 @@ export class Bridge extends EventEmitter {
   /** Serves /mcp in HTTP mode (after the host and bearer-token checks). */
   mcpHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
 
+  private readonly matches: string;
+
   constructor(
     private cfg: Config,
     private userscriptPath: string,
   ) {
     super();
+    this.matches = userscriptMatches(cfg);
   }
 
   get installUrl(): string {
     return `http://127.0.0.1:${this.cfg.port}/userscript-mcp.user.js`;
   }
 
-  private buildCache?: { mtimeMs: number; build?: string };
+  private buildCache?: { mtimeMs: number; src: string; build?: string };
+
+  private userscript() {
+    const { mtimeMs } = fs.statSync(this.userscriptPath);
+    if (this.buildCache?.mtimeMs === mtimeMs) return this.buildCache;
+
+    const template = fs.readFileSync(this.userscriptPath, "utf8");
+    const matchLine = /^\/\/ @match[ \t]+\*:\/\/\*\/\*$/m;
+    if (!matchLine.test(template)) throw new Error("Missing userscript @match template; run `npm run build`");
+    let src = template.replace(matchLine, this.matches);
+    let build = src.match(/"(\d+\.\d+\.\d+\+[0-9a-f]{7})"/)?.[1];
+    // Flag stale installs after a scope change, without hashing the user's token.
+    if (build && src !== template) {
+      const hash = createHash("sha256").update(src).digest("hex").slice(0, 7);
+      const scopedBuild = `${build.split("+")[0]}+${hash}`;
+      src = src.replaceAll(build, scopedBuild);
+      build = scopedBuild;
+    }
+    return (this.buildCache = { mtimeMs, src, build });
+  }
 
   /** Build id of the userscript this server serves (re-read when dist/ is rebuilt). */
   expectedBuild(): string | undefined {
     try {
-      const { mtimeMs } = fs.statSync(this.userscriptPath);
-      if (this.buildCache?.mtimeMs !== mtimeMs) {
-        const src = fs.readFileSync(this.userscriptPath, "utf8");
-        this.buildCache = { mtimeMs, build: src.match(/"(\d+\.\d+\.\d+\+[0-9a-f]{7})"/)?.[1] };
-      }
-      return this.buildCache.build;
+      return this.userscript().build;
     } catch {
       return undefined;
     }
@@ -196,8 +213,7 @@ export class Bridge extends EventEmitter {
     if (!fs.existsSync(this.userscriptPath)) {
       return send(res, 500, { error: "userscript not built; run `npm run build`" });
     }
-    const src = fs
-      .readFileSync(this.userscriptPath, "utf8")
+    const src = this.userscript().src
       .replaceAll(TOKEN_PLACEHOLDER, this.cfg.token)
       .replaceAll(PORT_PLACEHOLDER, String(this.cfg.port));
     res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
